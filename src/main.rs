@@ -16,6 +16,7 @@ use std::io::{self, stdout};
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use toml_edit::{DocumentMut, Item, Table as TomlTable, Value};
 use unicode_width::UnicodeWidthStr;
 
 // --- DATA STRUCTURES ---
@@ -96,7 +97,7 @@ enum TodoItemInput {
 
 fn default_true() -> bool { true }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct ColumnVisibility {
     #[serde(default = "default_true")] assigned_to: bool,
     #[serde(default = "default_true")] start_date: bool,
@@ -129,14 +130,28 @@ struct AllProjectsData {
     active_project_index: usize,
     #[serde(default, deserialize_with = "deserialize_todo_list")]
     todo_list: Vec<TodoItem>,
+}
+
+#[derive(Clone, Debug)]
+struct AppConfig {
+    projects_file: PathBuf,
+    ntfy_topic: Option<String>,
+    compact_timeline: bool,
+    show_archived: bool,
+    column_visibility: ColumnVisibility,
+}
+
+#[derive(Deserialize)]
+struct AppConfigRaw {
+    projects_file: String,
     #[serde(default)]
     ntfy_topic: Option<String>,
     #[serde(default)]
     compact_timeline: bool,
     #[serde(default)]
-    column_visibility: ColumnVisibility,
-    #[serde(default)]
     show_archived: bool,
+    #[serde(default)]
+    column_visibility: ColumnVisibility,
 }
 
 #[derive(Clone)]
@@ -200,7 +215,9 @@ struct App {
     gantt_area_width: u16,
     history: Vec<HistoryState>,
     redo_history: Vec<HistoryState>,
-    current_file_path: String, // Always "projects.json"
+    config: AppConfig,
+    config_path: PathBuf,
+    current_file_path: PathBuf,
     todo_list_open: bool,
     highlight_mode: HighlightMode,
     is_dirty: bool,
@@ -217,38 +234,190 @@ struct App {
     save_conflict_pending: bool,
 }
 
-fn get_default_data_path() -> PathBuf {
-    // On Windows, prefer %APPDATA%\gantt-cli\projects.json
+fn ensure_absolute(path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        env::current_dir()
+            .map(|cwd| cwd.join(&path))
+            .unwrap_or(path)
+    }
+}
+
+fn get_default_config_dir() -> PathBuf {
+    // On Windows, prefer %APPDATA%\gantt-cli
     #[cfg(target_os = "windows")]
     {
         if let Ok(appdata) = env::var("APPDATA") {
-            let mut path = PathBuf::from(appdata);
-            path.push("gantt-cli");
-            path.push("projects.json");
-            return path;
+            return PathBuf::from(appdata).join("gantt-cli");
         }
         if let Ok(userprofile) = env::var("USERPROFILE") {
-            let mut path = PathBuf::from(userprofile);
-            path.push("AppData");
-            path.push("Roaming");
-            path.push("gantt-cli");
-            path.push("projects.json");
-            return path;
+            return PathBuf::from(userprofile)
+                .join("AppData")
+                .join("Roaming")
+                .join("gantt-cli");
         }
     }
     if let Ok(home) = env::var("HOME") {
-        let mut path = PathBuf::from(home);
-        path.push(".config");
-        path.push("gantt-cli");
-        path.push("projects.json");
-        return path;
+        return PathBuf::from(home).join(".config").join("gantt-cli");
     }
-    PathBuf::from("projects.json")
+    PathBuf::new()
+}
+
+fn get_default_config_path() -> PathBuf {
+    ensure_absolute(get_default_config_dir().join("config.toml"))
+}
+
+fn get_default_projects_path() -> PathBuf {
+    ensure_absolute(get_default_config_dir().join("projects.json"))
+}
+
+impl AppConfig {
+    fn default_with_projects(projects_file: PathBuf) -> Self {
+        AppConfig {
+            projects_file,
+            ntfy_topic: None,
+            compact_timeline: false,
+            show_archived: false,
+            column_visibility: ColumnVisibility::default(),
+        }
+    }
+}
+
+fn load_or_create_config() -> Result<(PathBuf, AppConfig), String> {
+    let config_path = get_default_config_path();
+    if config_path.exists() {
+        let text = fs::read_to_string(&config_path)
+            .map_err(|e| format!("Failed to read config file {}: {}", config_path.display(), e))?;
+        let raw: AppConfigRaw = toml_edit::de::from_str(&text)
+            .map_err(|e| format!("Invalid config file {}: {}", config_path.display(), e))?;
+        if raw.projects_file.trim().is_empty() {
+            return Err(format!(
+                "Invalid config file {}: `projects_file` must not be empty",
+                config_path.display()
+            ));
+        }
+        let projects_file = PathBuf::from(&raw.projects_file);
+        if !projects_file.is_absolute() {
+            return Err(format!(
+                "Invalid config file {}: `projects_file` must be an absolute path (got {:?})",
+                config_path.display(),
+                raw.projects_file
+            ));
+        }
+        let config = AppConfig {
+            projects_file,
+            ntfy_topic: raw.ntfy_topic,
+            compact_timeline: raw.compact_timeline,
+            show_archived: raw.show_archived,
+            column_visibility: raw.column_visibility,
+        };
+        Ok((config_path, config))
+    } else {
+        let config = AppConfig::default_with_projects(get_default_projects_path());
+        if let Some(parent) = config_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                format!(
+                    "Failed to create config directory {}: {}",
+                    parent.display(),
+                    e
+                )
+            })?;
+        }
+        write_config_file(&config_path, &config).map_err(|e| {
+            format!(
+                "Failed to create config file {}: {}",
+                config_path.display(),
+                e
+            )
+        })?;
+        Ok((config_path, config))
+    }
+}
+
+fn set_item_value(table: &mut TomlTable, key: &str, mut value: Value) {
+    match table.get_mut(key) {
+        Some(Item::Value(existing)) => {
+            if let Some(prefix) = existing.decor().prefix().cloned() {
+                value.decor_mut().set_prefix(prefix);
+            }
+            if let Some(suffix) = existing.decor().suffix().cloned() {
+                value.decor_mut().set_suffix(suffix);
+            }
+            *existing = value;
+        }
+        Some(item) => *item = Item::Value(value),
+        None => {
+            table.insert(key, Item::Value(value));
+        }
+    }
+}
+
+fn set_bool_if_changed(table: &mut TomlTable, key: &str, value: bool) {
+    if let Some(Item::Value(Value::Boolean(existing))) = table.get(key) {
+        if *existing.value() == value {
+            return;
+        }
+    }
+    set_item_value(table, key, Value::from(value));
+}
+
+fn set_string_if_changed(table: &mut TomlTable, key: &str, value: &str) {
+    if let Some(Item::Value(Value::String(existing))) = table.get(key) {
+        if existing.value() == value {
+            return;
+        }
+    }
+    set_item_value(table, key, Value::from(value));
+}
+
+fn apply_config_to_document(doc: &mut DocumentMut, config: &AppConfig) {
+    let root = doc.as_table_mut();
+    set_string_if_changed(
+        root,
+        "projects_file",
+        &config.projects_file.to_string_lossy(),
+    );
+    set_bool_if_changed(root, "compact_timeline", config.compact_timeline);
+    set_bool_if_changed(root, "show_archived", config.show_archived);
+    match &config.ntfy_topic {
+        Some(topic) => set_string_if_changed(root, "ntfy_topic", topic),
+        None => {
+            root.remove("ntfy_topic");
+        }
+    }
+    if !matches!(root.get("column_visibility"), Some(Item::Table(_))) {
+        root.insert("column_visibility", Item::Table(TomlTable::new()));
+    }
+    if let Some(Item::Table(tbl)) = root.get_mut("column_visibility") {
+        set_bool_if_changed(tbl, "assigned_to", config.column_visibility.assigned_to);
+        set_bool_if_changed(tbl, "start_date", config.column_visibility.start_date);
+        set_bool_if_changed(tbl, "end_date", config.column_visibility.end_date);
+        set_bool_if_changed(tbl, "duration", config.column_visibility.duration);
+        set_bool_if_changed(tbl, "progress", config.column_visibility.progress);
+        set_bool_if_changed(tbl, "dependencies", config.column_visibility.dependencies);
+    }
+}
+
+fn write_config_file(path: &Path, config: &AppConfig) -> io::Result<()> {
+    let mut doc = DocumentMut::new();
+    apply_config_to_document(&mut doc, config);
+    fs::write(path, doc.to_string())
+}
+
+fn save_config_preserving_edits(path: &Path, config: &AppConfig) -> io::Result<()> {
+    let text = fs::read_to_string(path)?;
+    let mut doc = text
+        .parse::<DocumentMut>()
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    apply_config_to_document(&mut doc, config);
+    fs::write(path, doc.to_string())
 }
 
 impl App {
-    fn new() -> Self {
-        let data_path = get_default_data_path();
+    fn new() -> Result<Self, String> {
+        let (config_path, config) = load_or_create_config()?;
+        let data_path = config.projects_file.clone();
         let file_path_str = data_path.to_string_lossy().to_string();
 
         let mut app = App {
@@ -256,10 +425,6 @@ impl App {
                 projects: vec![],
                 active_project_index: 0,
                 todo_list: vec![],
-                ntfy_topic: None,
-                compact_timeline: false,
-                column_visibility: ColumnVisibility::default(),
-                show_archived: false,
             },
             current_project_index: 0,
             today: Local::now().date_naive(),
@@ -275,7 +440,9 @@ impl App {
             gantt_area_width: 0,
             history: vec![],
             redo_history: vec![],
-            current_file_path: file_path_str.clone(),
+            config,
+            config_path,
+            current_file_path: data_path.clone(),
             todo_list_open: false,
             highlight_mode: HighlightMode::Today,
             is_dirty: false,
@@ -308,12 +475,12 @@ impl App {
                 app.status_message = format!("Welcome! New database created at {}.", file_path_str);
             }
         } else {
-            let msg = format!("Projects loaded successfully from {}.", app.current_file_path);
+            let msg = format!("Projects loaded successfully from {}.", app.current_file_path.display());
             app.status_message = msg;
         }
 
-        if app.all_projects.ntfy_topic.is_none() {
-            app.all_projects.ntfy_topic = Some(format!("gantt-cli-{}", Local::now().timestamp() % 1000000));
+        if app.config.ntfy_topic.is_none() {
+            app.config.ntfy_topic = Some(format!("gantt-cli-{}", Local::now().timestamp() % 1000000));
         }
         
         if !app.get_current_project().tasks.is_empty() {
@@ -324,7 +491,7 @@ impl App {
         }
 
         app.recalculate_schedule();
-        app
+        Ok(app)
     }
 
     fn add_default_project(&mut self) {
@@ -408,12 +575,12 @@ impl App {
         self.get_current_project_mut().archived = !was_archived;
         self.is_dirty = true;
 
-        if !was_archived && !self.all_projects.show_archived {
+        if !was_archived && !self.config.show_archived {
             // Just archived — navigate away to a non-archived project
             let non_archived_count = self.all_projects.projects.iter().filter(|p| !p.archived).count();
             if non_archived_count == 0 {
                 // All projects are now archived; reveal them
-                self.all_projects.show_archived = true;
+                self.config.show_archived = true;
                 self.status_message = format!("Archived '{}'. All projects archived — showing archived projects.", project_name);
             } else {
                 // Move to the next non-archived project
@@ -439,7 +606,7 @@ impl App {
     }
 
     fn push_todo_to_phone(&mut self) {
-        let topic = self.all_projects.ntfy_topic.clone().unwrap_or_else(|| "gantt-cli-default".to_string());
+        let topic = self.config.ntfy_topic.clone().unwrap_or_else(|| "gantt-cli-default".to_string());
         let url = format!("https://ntfy.sh/{}", topic);
         
         if self.all_projects.todo_list.is_empty() {
@@ -720,25 +887,26 @@ impl App {
         self.all_projects.active_project_index = self.current_project_index;
         let json_data = serde_json::to_string_pretty(&self.all_projects)?;
         fs::write(&self.current_file_path, json_data)?;
+        save_config_preserving_edits(&self.config_path, &self.config)?;
         self.file_mtime = fs::metadata(&self.current_file_path).and_then(|m| m.modified()).ok();
         self.is_dirty = false;
         self.quit_pending = false;
         self.save_conflict_pending = false;
 
-        self.status_message = format!("Saved to {}.", self.current_file_path);
+        self.status_message = format!("Saved to {}.", self.current_file_path.display());
         Ok(())
     }
 
     fn load_all_projects(&mut self) -> io::Result<()> {
-        let path = Path::new(&self.current_file_path);
+        let path = self.current_file_path.clone();
         if path.exists() {
-            let json_data = fs::read_to_string(path)?;
+            let json_data = fs::read_to_string(&path)?;
             let all_projects: AllProjectsData = serde_json::from_str(&json_data)?;
             self.all_projects = all_projects;
             self.current_project_index = self.all_projects.active_project_index;
             self.history.clear();
             self.redo_history.clear();
-            self.file_mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
+            self.file_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
             Ok(())
         } else {
             Err(io::Error::new(io::ErrorKind::NotFound, "File not found"))
@@ -916,7 +1084,7 @@ impl App {
         let start = self.current_project_index;
         let mut idx = (start + 1) % len;
         while idx != start {
-            let skip = !self.all_projects.show_archived && self.all_projects.projects[idx].archived;
+            let skip = !self.config.show_archived && self.all_projects.projects[idx].archived;
             if !skip { break; }
             idx = (idx + 1) % len;
         }
@@ -940,7 +1108,7 @@ impl App {
         let start = self.current_project_index;
         let mut idx = (start + len - 1) % len;
         while idx != start {
-            let skip = !self.all_projects.show_archived && self.all_projects.projects[idx].archived;
+            let skip = !self.config.show_archived && self.all_projects.projects[idx].archived;
             if !skip { break; }
             idx = (idx + len - 1) % len;
         }
@@ -1267,8 +1435,14 @@ fn compute_dates_for_project(project: &mut ProjectData) {
 
 // --- MAIN ---
 fn main() -> io::Result<()> {
+    let mut app = match App::new() {
+        Ok(app) => app,
+        Err(message) => {
+            eprintln!("Error: {}", message);
+            std::process::exit(1);
+        }
+    };
     setup_terminal()?;
-    let mut app = App::new();
     let result = run_app(&mut app);
     restore_terminal()?;
     result
@@ -1338,7 +1512,7 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 if app.column_config_selected > 0 { app.column_config_selected -= 1; }
             }
             KeyCode::Char(' ') | KeyCode::Enter => {
-                let vis = &mut app.all_projects.column_visibility;
+                let vis = &mut app.config.column_visibility;
                 match app.column_config_selected {
                     0 => vis.assigned_to = !vis.assigned_to,
                     1 => vis.start_date = !vis.start_date,
@@ -1396,9 +1570,9 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
             KeyCode::Char('p') => app.move_project_backward(),
             KeyCode::Char('f') => app.push_todo_to_phone(),
             KeyCode::Char('b') => {
-                app.all_projects.show_archived = !app.all_projects.show_archived;
+                app.config.show_archived = !app.config.show_archived;
                 app.is_dirty = true;
-                app.status_message = if app.all_projects.show_archived {
+                app.status_message = if app.config.show_archived {
                     "Showing archived projects.".to_string()
                 } else {
                     "Hiding archived projects.".to_string()
@@ -1638,9 +1812,9 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
             };
         },
         KeyCode::Char('Z') => {
-            app.all_projects.compact_timeline = !app.all_projects.compact_timeline;
+            app.config.compact_timeline = !app.config.compact_timeline;
             app.is_dirty = true;
-            app.status_message = if app.all_projects.compact_timeline {
+            app.status_message = if app.config.compact_timeline {
                 "Compact timeline (1 char/day). Press Z to switch back.".to_string()
             } else {
                 "Normal timeline (3 chars/day). Press Z to switch back.".to_string()
@@ -1900,7 +2074,7 @@ fn navigate_down(app: &mut App) {
 }
 
 fn task_field_visible(app: &App, field: TaskField) -> bool {
-    let vis = &app.all_projects.column_visibility;
+    let vis = &app.config.column_visibility;
     match field {
         TaskField::Name => true,
         TaskField::AssignedTo => vis.assigned_to,
@@ -1999,7 +2173,7 @@ fn load_buffer_for_editing(app: &mut App) {
             }
         }
         FocusArea::NtfyTopic => {
-            app.input_buffer = app.all_projects.ntfy_topic.clone().unwrap_or_default();
+            app.input_buffer = app.config.ntfy_topic.clone().unwrap_or_default();
         }
     }
 }
@@ -2183,7 +2357,7 @@ fn save_buffer_to_task(app: &mut App) {
             }
         }
         FocusArea::NtfyTopic => {
-            app.all_projects.ntfy_topic = Some(input_buffer_owned);
+            app.config.ntfy_topic = Some(input_buffer_owned);
             app.is_dirty = true;
         }
     }
@@ -2206,7 +2380,7 @@ fn calculate_column_widths(app: &App) -> [u16; 8] {
         .map(|t| UnicodeWidthStr::width(t.name.as_str()))
         .max().unwrap_or(0).max(UnicodeWidthStr::width("Name")) as u16 + 12 + PADDING;
 
-    let vis = &app.all_projects.column_visibility;
+    let vis = &app.config.column_visibility;
 
     let assigned_col_width = if vis.assigned_to {
         current_project.tasks.iter()
@@ -2501,7 +2675,7 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
     };
 
     let archived_count = app.all_projects.projects.iter().filter(|p| p.archived).count();
-    let archived_suffix = if archived_count > 0 && !app.all_projects.show_archived {
+    let archived_suffix = if archived_count > 0 && !app.config.show_archived {
         format!(", +{} archived", archived_count)
     } else {
         String::new()
@@ -2687,7 +2861,7 @@ fn render_gantt_chart(frame: &mut Frame, area: Rect, app: &mut App) {
     let current_project = app.get_current_project();
     let min_date = current_project.project_start_date + Duration::days(current_project.day_offset);
     
-    let day_width: u16 = if app.all_projects.compact_timeline { 1 } else { 3 };
+    let day_width: u16 = if app.config.compact_timeline { 1 } else { 3 };
     let date_range_days = (app.gantt_area_width / day_width) as i64;
 
     let mut month_spans = vec![];
@@ -2719,7 +2893,7 @@ fn render_gantt_chart(frame: &mut Frame, area: Rect, app: &mut App) {
             Weekday::Sun => "S",
         };
 
-        if app.all_projects.compact_timeline {
+        if app.config.compact_timeline {
             // Row 0 (month): spread "Jan"/"Feb"/... across first 3 days of each month
             if current_date.month() != last_month {
                 last_month = current_date.month();
@@ -2812,7 +2986,7 @@ fn render_gantt_chart(frame: &mut Frame, area: Rect, app: &mut App) {
                 let is_deadline_day = app.get_current_project().project_end_date == Some(current_date);
                 let is_task_day = current_date >= start && current_date <= end;
 
-                let content = if app.all_projects.compact_timeline {
+                let content = if app.config.compact_timeline {
                     if is_task_day {
                         if is_parent {
                             if current_date == start { "[" }
@@ -2879,7 +3053,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
     let topic_display = if app.focus_area == FocusArea::NtfyTopic && app.input_mode == InputMode::Editing {
         format!("ntfy channel name: > {}", app.input_buffer)
     } else {
-        format!("ntfy channel name: {}", app.all_projects.ntfy_topic.as_ref().unwrap_or(&"none".into()))
+        format!("ntfy channel name: {}", app.config.ntfy_topic.as_ref().unwrap_or(&"none".into()))
     };
     let topic_style = if app.focus_area == FocusArea::NtfyTopic {
         Style::default().bg(Color::Blue).fg(Color::White)
@@ -2928,12 +3102,12 @@ fn render_column_config(frame: &mut Frame, app: &App) {
         .border_style(Style::default().fg(Color::Cyan));
 
     let columns = [
-        ("Assigned To",  app.all_projects.column_visibility.assigned_to),
-        ("Start Date",   app.all_projects.column_visibility.start_date),
-        ("End Date",     app.all_projects.column_visibility.end_date),
-        ("Duration",     app.all_projects.column_visibility.duration),
-        ("Progress %",   app.all_projects.column_visibility.progress),
-        ("Dependencies", app.all_projects.column_visibility.dependencies),
+        ("Assigned To",  app.config.column_visibility.assigned_to),
+        ("Start Date",   app.config.column_visibility.start_date),
+        ("End Date",     app.config.column_visibility.end_date),
+        ("Duration",     app.config.column_visibility.duration),
+        ("Progress %",   app.config.column_visibility.progress),
+        ("Dependencies", app.config.column_visibility.dependencies),
     ];
 
     let mut content = vec![Line::from("")];

@@ -131,7 +131,7 @@ Date, Duration, Progress, Dependencies — Name is always shown).
 
 | Key | Interaction |
 |---|---|
-| `Ctrl+s` | Save all projects to disk. If another instance modified the file since your last save/load, you're warned and must press `Ctrl+s` again to overwrite |
+| `Ctrl+s` | Save projects and config to disk. If another instance modified the projects file since your last save/load, you're warned and must press `Ctrl+s` again to overwrite |
 | `u` | Undo the last change |
 | `Ctrl+r` | Redo |
 | `q` | Quit — if you have unsaved changes, the first press warns you and a second press discards them (or `Ctrl+s` to save first) |

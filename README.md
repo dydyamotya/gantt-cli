@@ -85,7 +85,24 @@ Press `?` in the application to see the full help screen.
 
 ## Data Storage
 
-Project data is stored in `~/.config/gantt-cli/projects.json` by default.
+Application settings live in `~/.config/gantt-cli/config.toml` (`%APPDATA%\gantt-cli\config.toml` on Windows). It contains the absolute path to the projects file, plus optional settings:
+
+```toml
+projects_file = "/home/you/.config/gantt-cli/projects.json"
+ntfy_topic = "gantt-cli-123456"
+compact_timeline = false
+show_archived = false
+
+[column_visibility]
+assigned_to = true
+start_date = true
+end_date = true
+duration = true
+progress = true
+dependencies = true
+```
+
+Only `projects_file` is required; the other keys are optional and default to the values shown. The config file is hand-edited (missing config is created with defaults). Project and todo data live in the file pointed to by `projects_file`, defaulting to `~/.config/gantt-cli/projects.json`.
 
 ## Roadmap
 - [ ] Enable cloud backup and sync

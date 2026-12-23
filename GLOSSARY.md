@@ -84,3 +84,13 @@ _Avoid_: Closed project, inactive project
 **Deleted Project**:
 A project removed from the workspace, with the most recent deletion restorable.
 _Avoid_: Trash, removed project
+
+### Storage
+
+**Application Config**:
+The user-edited settings file that identifies the Projects File and stores workspace preferences and the push topic.
+_Avoid_: Settings file, preferences file
+
+**Projects File**:
+The data file that stores the projects, the active project index, and the todo list.
+_Avoid_: Database, data file
