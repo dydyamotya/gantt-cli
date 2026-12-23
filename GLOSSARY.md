@@ -1,0 +1,86 @@
+# Gantt CLI
+
+A terminal workspace for planning project timelines and tracking personal todos. Tasks have dates, hierarchy, dependencies, and progress; todos are separate checklist items that can be linked to tasks by name.
+
+## Language
+
+### Projects and Tasks
+
+**Project**:
+A named collection of tasks with its own timeline, optionally archived or deleted. The active project is the one currently displayed.
+_Avoid_: Board, workspace
+
+**Task**:
+A schedulable unit of work within a project, with a name, assigned person, duration, progress, and optionally a manual start date, a parent task, and dependencies.
+_Avoid_: Item, issue, ticket, event
+
+**Parent Task**:
+A task whose dates and duration are derived from its child tasks rather than scheduled independently.
+_Avoid_: Group, summary task, epic
+
+**Child Task**:
+A task nested under a parent task. Creating one from a task is often called a subtask.
+_Avoid_: Nested item
+
+**Sibling Task**:
+A task sharing the same parent task as another task, including top-level tasks sharing no parent.
+
+**Dependency**:
+A directed link from a task to another task that must finish before the dependent task starts. A task with dependencies cannot use a manual start date.
+_Avoid_: Predecessor, blocker (unless naming the other endpoint explicitly)
+
+**Outline ID**:
+The short hierarchical label (for example `1a`) shown in the task table and used when entering dependencies. It is a display reference, not a task's stored identity.
+_Avoid_: Task ID, key
+
+**Duration**:
+The length of a task in days. For a parent task it is derived from the span of its children.
+_Avoid_: Length, effort
+
+**Manual Start Date**:
+An explicit start date set on a task that has no dependencies. Setting dependencies replaces it with the computed schedule.
+_Avoid_: Fixed date, override date
+
+**Schedule**:
+The computed start and end dates of every task. A task without dependencies starts on its manual start date or the project start date; a dependent task starts the day after its latest dependency ends. Parent tasks span their children.
+_Avoid_: Plan, calendar
+
+**Progress**:
+The completed percentage of a task, from 0 to 100. A task at 100 is complete.
+_Avoid_: Completion, status
+
+### Todos
+
+**Todo Item**:
+A personal checklist entry in the global todo list, with completion state and optional todo subtasks. Todos belong to the workspace, not to a project.
+_Avoid_: Task, note
+
+**Todo Subtask**:
+A smaller checklist entry nested under a todo item. Todo subtasks are not Project Tasks and have no dates, progress, or dependencies.
+_Avoid_: Task, child task
+
+**Linked Task**:
+A Task whose name exactly matches a Todo Item, causing the two to be visually associated and navigated together. Linkage is by name, not by identity.
+_Avoid_: Assigned task, matched task
+
+**Push Topic**:
+The destination topic on ntfy.sh used to send the todo list as a phone notification.
+_Avoid_: Channel, topic name
+
+### Timeline and Views
+
+**Timeline Window**:
+The visible span of dates in the Gantt view, positioned by a day offset and adjustable by scrolling.
+_Avoid_: Viewport, range
+
+**Highlight Mode**:
+The rule used to color timeline cells and tasks: Today highlights tasks active on the current date, while Urgent emphasizes tasks that are behind schedule.
+_Avoid_: Display mode, urgency mode
+
+**Archived Project**:
+A project hidden from normal project cycling unless archived projects are shown. Archiving is reversible.
+_Avoid_: Closed project, inactive project
+
+**Deleted Project**:
+A project removed from the workspace, with the most recent deletion restorable.
+_Avoid_: Trash, removed project
