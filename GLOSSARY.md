@@ -85,6 +85,12 @@ _Avoid_: Closed project, inactive project
 A project removed from the workspace, with the most recent deletion restorable.
 _Avoid_: Trash, removed project
 
+### Appearance
+
+**Theme**:
+A named built-in color palette for the interface, selected in the Application Config as `dark` or `light` and intended to match the terminal's own background.
+_Avoid_: Skin, color scheme
+
 ### Storage
 
 **Application Config**:

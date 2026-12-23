@@ -51,8 +51,8 @@ While editing a field:
 - **Duration**: a number of days, or a number with a `w`/`m`/`y` suffix (weeks/months/years), e.g. `2w` → 14 days.
 - **Progress**: 0–100 (values above 100 are clamped).
 - **Dependencies**: comma-separated task IDs (the short outline IDs shown in the table, e.g. `1a`, `2`). Setting any dependency clears the task's manual start date (dates become dependency-driven). Invalid IDs are dropped with a status-bar warning.
-- **Start Date**: `mm/dd/yy` or the literal word `today`. Only editable if the task has no incomplete dependencies — otherwise you get "Cannot edit Start Date: dependencies are not all finished." Setting a manual start date clears any dependencies.
-- **End Date**: `mm/dd/yy` or `today` — this recomputes the task's *duration* to match, rather than being stored directly.
+- **Start Date**: `mm/dd/yyyy` or `mm/dd/yy` or the literal word `today`. Only editable if the task has no incomplete dependencies — otherwise you get "Cannot edit Start Date: dependencies are not all finished." Setting a manual start date clears any dependencies.
+- **End Date**: `mm/dd/yyyy` or `mm/dd/yy` or `today` — this recomputes the task's *duration* to match, rather than being stored directly.
 
 Task dates are otherwise computed automatically: a task with dependencies starts the
 day after its last dependency finishes; a parent task's start/end always expands to
@@ -136,8 +136,8 @@ Date, Duration, Progress, Dependencies — Name is always shown).
 | `Ctrl+r` | Redo |
 | `q` | Quit — if you have unsaved changes, the first press warns you and a second press discards them (or `Ctrl+s` to save first) |
 
-Undo/redo covers task edits, todo edits, and project structure changes — it snapshots
-the entire data set, not just the current project.
+Undo/redo covers task edits, todo edits, project structure changes, archive/order changes,
+and UI settings — it snapshots the entire data set plus deleted-project and config state.
 
 ## 8. Help
 

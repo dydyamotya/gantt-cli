@@ -92,6 +92,7 @@ projects_file = "/home/you/.config/gantt-cli/projects.json"
 ntfy_topic = "gantt-cli-123456"
 compact_timeline = false
 show_archived = false
+theme = "dark"
 
 [column_visibility]
 assigned_to = true
@@ -102,7 +103,7 @@ progress = true
 dependencies = true
 ```
 
-Only `projects_file` is required; the other keys are optional and default to the values shown. The config file is hand-edited (missing config is created with defaults). Project and todo data live in the file pointed to by `projects_file`, defaulting to `~/.config/gantt-cli/projects.json`.
+Only `projects_file` is required; the other keys are optional and default to the values shown. `theme` accepts `"dark"` or `"light"` and assumes your terminal background matches the chosen theme. The config file is hand-edited (missing config is created with defaults). Project and todo data live in the file pointed to by `projects_file`, defaulting to `~/.config/gantt-cli/projects.json`.
 
 ## Roadmap
 - [ ] Enable cloud backup and sync
