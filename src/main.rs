@@ -6,6 +6,7 @@ use crossterm::{
     ExecutableCommand,
 };
 use ratatui::{
+    layout::Flex,
     prelude::*,
     widgets::{block::*, *},
 };
@@ -2739,7 +2740,14 @@ fn ui(frame: &mut Frame, app: &mut App) {
                     let tasks_area = layout[3];
 
                     let col_constraints: Vec<Constraint> = column_widths.iter().map(|w| Constraint::Length(*w)).collect();
-                    let col_layout = Layout::default().direction(Direction::Horizontal).constraints(col_constraints).split(tasks_area);
+                    // Match the table's own column layout (1-column spacing, start-aligned)
+                    // so the terminal cursor lands at the end of the active cell's text.
+                    let col_layout = Layout::default()
+                        .direction(Direction::Horizontal)
+                        .constraints(col_constraints)
+                        .flex(Flex::Start)
+                        .spacing(1)
+                        .split(tasks_area);
 
                     let selected_col_index = match app.selected_task_field {
                         TaskField::Name => 1,
@@ -2760,38 +2768,12 @@ fn ui(frame: &mut Frame, app: &mut App) {
                         0
                     };
 
-                    // The content being rendered in an active cell is `> ` + indent + buffer
-                    let prefix_len = "> ".len() as u16;
-
-                    // spacing_offset must stay consistent with pre-End-Date indices;
-                    // End Date (display-only, col 4) shifts the index of later fields
-                    // by 1 but should not affect the spacing calculation.
-                    let spacing_offset = match app.selected_task_field {
-                        TaskField::Name => 1u16,
-                        TaskField::AssignedTo => 2,
-                        TaskField::StartDate => 3,
-                        TaskField::EndDate => 4,
-                        TaskField::Duration => 5,
-                        TaskField::Progress => 6,
-                        TaskField::Dependencies => 7,
-                    };
-
-                    // Per-column adjustment based on user feedback:
-                    // Name (idx 1): 0
-                    // AssignedTo (idx 2): 6
-                    // StartDate through Dependencies (idx 3+): 7
-                    let adjustment_offset = match app.selected_task_field {
-                        TaskField::Name => 0,
-                        TaskField::AssignedTo => 6,
-                        _ => 7,
-                    };
-
-                    let cursor_x = (selected_col_rect.x
-                                 + spacing_offset
-                                 + prefix_len
-                                 + indent_len
-                                 + UnicodeWidthStr::width(app.input_buffer.as_str()) as u16)
-                                 .saturating_sub(adjustment_offset);
+                    // Active cell content is ` ` + indent + buffer (one leading space
+                    // like inactive cells, with no `> ` marker).
+                    let cursor_x = selected_col_rect.x
+                        + 1
+                        + indent_len
+                        + UnicodeWidthStr::width(app.input_buffer.as_str()) as u16;
 
                     let cursor_y = tasks_area.y + (selected_row_index - app.table_state.offset()) as u16;
                     frame.set_cursor_position((cursor_x, cursor_y));
@@ -2901,8 +2883,7 @@ fn render_todo_list(frame: &mut Frame, app: &mut App) {
 
     let list = List::new(items)
         .block(block)
-        .highlight_style(Style::default().bg(palette.focus_bg))
-        .highlight_symbol("> ");
+        .highlight_style(Style::default().bg(palette.focus_bg));
 
     frame.render_stateful_widget(list, area, &mut app.todo_list_state);
 }
@@ -3049,6 +3030,9 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
         if is_selected_in_todo {
             row_style = row_style.bg(palette.todo_link_bg); // Background for tasks linked to the selected todo
         }
+        if is_selected_row {
+            row_style = row_style.bg(palette.row_highlight_bg).add_modifier(Modifier::BOLD);
+        }
 
         let deps_str = task.dependencies.iter()
             .map(|dep_id| display_ids.get(dep_id).cloned().unwrap_or_else(|| "?".to_string()))
@@ -3079,17 +3063,12 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
                 }
             } else { Style::default() };
 
-            let content_text = if is_active_cell {
-                let text = if app.input_mode == InputMode::Editing {
-                    if *field == TaskField::Name {
-                        format!("{}{}", indent, &app.input_buffer)
-                    } else {
-                        app.input_buffer.clone()
-                    }
+            let content_text = if is_active_cell && app.input_mode == InputMode::Editing {
+                if *field == TaskField::Name {
+                    format!(" {}{}", indent, &app.input_buffer)
                 } else {
-                    data.clone()
-                };
-                format!("> {}", text)
+                    format!(" {}", app.input_buffer)
+                }
             } else {
                 format!(" {}", data)
             };
@@ -3103,8 +3082,7 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
         Row::new(all_cells).style(row_style)
     });
 
-    let table = Table::new(rows, constraints)
-        .row_highlight_style(Style::default().bg(palette.row_highlight_bg).add_modifier(Modifier::BOLD));
+    let table = Table::new(rows, constraints);
 
     frame.render_stateful_widget(table, tasks_area, &mut app.table_state);
 }

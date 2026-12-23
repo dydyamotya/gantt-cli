@@ -703,3 +703,79 @@ fn both_themes_render_all_surfaces() {
         terminal.draw(|frame| ui(frame, &mut app)).unwrap();
     }
 }
+
+fn find_text_in_buffer(buffer: &ratatui::buffer::Buffer, needle: &str) -> Option<(u16, u16)> {
+    for y in 0..buffer.area.height {
+        let row: String = (0..buffer.area.width)
+            .map(|x| buffer.cell(ratatui::layout::Position::new(x, y)).unwrap().symbol())
+            .collect();
+        if let Some(byte_index) = row.find(needle) {
+            let x = row[..byte_index].chars().count() as u16;
+            return Some((x, y));
+        }
+    }
+    None
+}
+
+#[test]
+fn active_task_cell_is_colored_without_a_marker() {
+    for editing in [false, true] {
+        let mut app = app(vec![task(1, None, &[], 3), task(2, None, &[], 2)]);
+        app.get_current_project_mut().tasks[0].name = "Alpha".into();
+        app.focus_area = FocusArea::Tasks;
+        app.table_state.select(Some(0));
+        app.selected_task_field = TaskField::Name;
+        if editing {
+            app.input_mode = InputMode::Editing;
+            app.input_buffer = "Beta".into();
+        }
+
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+        terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(!rendered.contains("> "), "marker leaked into rendered UI");
+
+        let visible_text = if editing { "Beta" } else { "Alpha" };
+        let (x, y) = find_text_in_buffer(&buffer, visible_text).expect("task text rendered");
+        let palette = Palette::for_theme(Theme::Dark);
+        let expected_bg = if editing { palette.edit_cell_bg } else { palette.focus_bg };
+        assert_eq!(
+            buffer.cell(ratatui::layout::Position::new(x, y)).unwrap().bg,
+            expected_bg
+        );
+
+        if editing {
+            let expected_cursor = ratatui::layout::Position::new(
+                x + UnicodeWidthStr::width(visible_text) as u16,
+                y,
+            );
+            assert_eq!(terminal.get_cursor_position().unwrap(), expected_cursor);
+        }
+    }
+}
+
+#[test]
+fn selected_todo_item_is_colored_without_a_marker() {
+    let mut app = app(vec![]);
+    app.all_projects.todo_list.push(TodoItem {
+        text: "TodoEntry".into(),
+        completed: false,
+        subtasks: vec![],
+    });
+    app.todo_list_open = true;
+    app.todo_list_state.select(Some(0));
+
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+    assert!(!rendered.contains("> "), "marker leaked into todo list");
+
+    let (x, y) = find_text_in_buffer(&buffer, "TodoEntry").expect("todo text rendered");
+    let palette = Palette::for_theme(Theme::Dark);
+    assert_eq!(
+        buffer.cell(ratatui::layout::Position::new(x, y)).unwrap().bg,
+        palette.focus_bg
+    );
+}
