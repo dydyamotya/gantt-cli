@@ -370,6 +370,7 @@ struct App {
     confirm_delete_project: bool,
     deleted_projects: Vec<ProjectData>,
     help_open: bool,
+    help_scroll: u16,
     editing_todo_name: bool,
     editing_subtask: bool,
     todo_subtask_index: Option<usize>,
@@ -633,6 +634,7 @@ impl App {
             confirm_delete_project: false,
             deleted_projects: vec![],
             help_open: false,
+            help_scroll: 0,
             editing_todo_name: false,
             editing_subtask: false,
             todo_subtask_index: None,
@@ -1868,10 +1870,27 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
         return;
     }
 
-    // Handle help screen - only allow ? and Escape when help is open
+    // Handle help screen - scrolling and closing keys only while open
     if app.help_open {
+        let max_scroll = help_content(Palette::for_theme(app.config.theme))
+            .len()
+            .saturating_sub(1) as u16;
         match key.code {
-            KeyCode::Char('?') | KeyCode::Esc => app.help_open = false,
+            KeyCode::Char('?') | KeyCode::Esc | KeyCode::Char('q') => app.help_open = false,
+            KeyCode::Char('j') | KeyCode::Down => {
+                app.help_scroll = app.help_scroll.saturating_add(1).min(max_scroll);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                app.help_scroll = app.help_scroll.saturating_sub(1);
+            }
+            KeyCode::PageDown => {
+                app.help_scroll = app.help_scroll.saturating_add(10).min(max_scroll);
+            }
+            KeyCode::PageUp => {
+                app.help_scroll = app.help_scroll.saturating_sub(10);
+            }
+            KeyCode::Char('g') | KeyCode::Home => app.help_scroll = 0,
+            KeyCode::Char('G') | KeyCode::End => app.help_scroll = max_scroll,
             _ => {}
         }
         return;
@@ -1942,7 +1961,10 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 app.should_quit = true;
             }
         },
-        KeyCode::Char('?') => app.help_open = true,
+        KeyCode::Char('?') => {
+            app.help_open = true;
+            app.help_scroll = 0;
+        }
         KeyCode::Char('\\') => app.column_config_open = true,
         KeyCode::Char('g') => go_to_top(app),
         KeyCode::Char('G') => go_to_bottom(app),
@@ -3622,14 +3644,12 @@ fn render_column_config(frame: &mut Frame, app: &App) {
     frame.render_widget(Paragraph::new(content).block(block), area);
 }
 
-fn render_help_screen(frame: &mut Frame, app: &App) {
-    let area = centered_rect(60, 80, frame.area());
-    frame.render_widget(Clear, area);
-    let palette = Palette::for_theme(app.config.theme);
-
-    let help_content = vec![
+fn help_content(palette: Palette) -> Vec<Line<'static>> {
+    vec![
         Line::from(Span::styled("NAVIGATION", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
         Line::from("  j/k, Up/Down     Move up/down"),
+        Line::from("  PgUp/PgDn        Page up/down (in Help)"),
+        Line::from("  Home/End         Go to top/bottom (in Help)"),
         Line::from("  h/l, Left/Right  Move left/right (fields)"),
         Line::from("  Tab/Shift+Tab    Switch focus areas"),
         Line::from("  g/G              Go to top/bottom"),
@@ -3680,21 +3700,63 @@ fn render_help_screen(frame: &mut Frame, app: &App) {
         Line::from("  Ctrl+s           Save all projects"),
         Line::from("  u / Ctrl+r       Undo / Redo"),
         Line::from("  q                Quit"),
-        Line::from(""),
-        Line::from(Span::styled("  Press ? or Esc to close", Style::default().fg(palette.cool_accent))),
-    ];
+    ]
+}
+
+fn render_help_screen(frame: &mut Frame, app: &mut App) {
+    let area = centered_rect(60, 80, frame.area());
+    frame.render_widget(Clear, area);
+    let palette = Palette::for_theme(app.config.theme);
+    let help_content = help_content(palette);
+    let line_count = help_content.len();
 
     let block = Block::default()
         .title(" Help ")
         .title_alignment(Alignment::Center)
         .borders(Borders::ALL)
         .border_style(Style::default().fg(palette.cool_accent));
+    let inner_area = block.inner(area);
+    let content_height = inner_area.height.saturating_sub(1);
+    let visible_height = (content_height as usize).max(1);
+    let max_scroll = line_count.saturating_sub(visible_height);
+    app.help_scroll = app.help_scroll.min(max_scroll as u16);
 
+    let scroll_area = Rect {
+        height: content_height,
+        ..inner_area
+    };
+    let text_area = Rect {
+        width: inner_area.width.saturating_sub(1),
+        ..scroll_area
+    };
     let paragraph = Paragraph::new(help_content)
-        .block(block)
-        .alignment(Alignment::Left);
+        .alignment(Alignment::Left)
+        .scroll((app.help_scroll, 0));
 
-    frame.render_widget(paragraph, area);
+    frame.render_widget(block, area);
+    frame.render_widget(paragraph, text_area);
+
+    let mut scrollbar_state = ScrollbarState::new(max_scroll + 1)
+        .position(app.help_scroll as usize)
+        .viewport_content_length(visible_height);
+    let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+        .thumb_style(Style::default().fg(palette.cool_accent))
+        .track_style(Style::default().fg(palette.muted_fg));
+    frame.render_stateful_widget(scrollbar, scroll_area, &mut scrollbar_state);
+
+    if inner_area.height > 0 {
+        let hint_area = Rect {
+            x: inner_area.x,
+            y: inner_area.y + content_height,
+            width: inner_area.width,
+            height: 1,
+        };
+        let hint = Paragraph::new(Span::styled(
+            " j/k, PgUp/PgDn, g/G: Scroll | ?/Esc/q: Close",
+            Style::default().fg(palette.cool_accent),
+        ));
+        frame.render_widget(hint, hint_area);
+    }
 }
 
 // --- TERMINAL SETUP & RESTORATION ---

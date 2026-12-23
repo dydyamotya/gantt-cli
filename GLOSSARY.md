@@ -103,6 +103,10 @@ _Avoid_: Skin, color scheme
 The strftime-style pattern in the Application Config used both to display dates and to accept date input, defaulting to `%m/%d/%Y`.
 _Avoid_: Date mask, locale format
 
+**Help Modal**:
+The modal view of the keyboard shortcut reference that takes exclusive input while open, scrolls when its content is taller than the terminal, and closes without quitting the app. Opening it always resets the scroll position to the top.
+_Avoid_: Help screen, help popup, keymap
+
 **Status Bar**:
 The single-line strip at the bottom of the workspace that shows the latest status message, with access to Help in normal mode.
 _Avoid_: Footer, status line

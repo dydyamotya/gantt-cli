@@ -187,5 +187,8 @@ and UI settings — it snapshots the entire data set plus deleted-project and co
 
 | Key | Interaction |
 |---|---|
-| `?` | Open the in-app help screen (a condensed version of this guide) |
-| `?` / `Esc` | Close it |
+| `?` | Open the in-app help screen at the top (a condensed version of this guide) |
+| `j` / `Down`, `k` / `Up` | Scroll one line down/up |
+| `PgDn`, `PgUp` | Scroll one page down/up |
+| `g` / `Home`, `G` / `End` | Jump to top/bottom |
+| `?` / `Esc` / `q` | Close it (does not quit the app) |

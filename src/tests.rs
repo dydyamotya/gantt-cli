@@ -1050,3 +1050,76 @@ fn selected_todo_item_is_colored_without_a_marker() {
         palette.focus_bg
     );
 }
+
+#[test]
+fn help_modal_scrolls_and_closes_with_q() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    let last_line = help_content(Palette::for_theme(app.config.theme)).len() as u16 - 1;
+
+    key(&mut app, KeyCode::Char('?'));
+    assert!(app.help_open);
+    assert_eq!(app.help_scroll, 0);
+
+    key(&mut app, KeyCode::Char('j'));
+    key(&mut app, KeyCode::Down);
+    assert_eq!(app.help_scroll, 2);
+    key(&mut app, KeyCode::PageDown);
+    assert_eq!(app.help_scroll, 12);
+    key(&mut app, KeyCode::Char('k'));
+    assert_eq!(app.help_scroll, 11);
+    key(&mut app, KeyCode::PageUp);
+    assert_eq!(app.help_scroll, 1);
+    key(&mut app, KeyCode::Char('g'));
+    assert_eq!(app.help_scroll, 0);
+    key(&mut app, KeyCode::Char('G'));
+    assert_eq!(app.help_scroll, last_line);
+    key(&mut app, KeyCode::Home);
+    assert_eq!(app.help_scroll, 0);
+    key(&mut app, KeyCode::End);
+    assert_eq!(app.help_scroll, last_line);
+
+    key(&mut app, KeyCode::Char('q'));
+    assert!(!app.help_open);
+    assert!(!app.should_quit);
+
+    key(&mut app, KeyCode::Char('?'));
+    assert!(app.help_open);
+    assert_eq!(app.help_scroll, 0);
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.help_open);
+}
+
+#[test]
+fn help_modal_keeps_hints_visible_and_scrollbar_reaches_bottom() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.help_open = true;
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 24)).unwrap();
+
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    assert!(find_text_in_buffer(buffer, "NAVIGATION").is_some());
+    assert!(find_text_in_buffer(buffer, "Undo / Redo").is_none());
+    assert!(find_text_in_buffer(buffer, "Close").is_some());
+
+    let area = centered_rect(60, 80, ratatui::layout::Rect::new(0, 0, 120, 24));
+    let inner = Block::default().borders(Borders::ALL).inner(area);
+    let scroll_height = inner.height - 1;
+    let scrollbar_x = inner.x + inner.width - 1;
+    let bottom_track_y = inner.y + scroll_height - 2;
+    assert_eq!(
+        buffer.cell(ratatui::layout::Position::new(scrollbar_x, bottom_track_y)).unwrap().symbol(),
+        "║"
+    );
+
+    app.help_scroll = u16::MAX;
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    assert!(find_text_in_buffer(buffer, "NAVIGATION").is_none());
+    assert!(find_text_in_buffer(buffer, "Undo / Redo").is_some());
+    assert!(find_text_in_buffer(buffer, "Close").is_some());
+    assert!(app.help_scroll < u16::MAX);
+    assert_eq!(
+        buffer.cell(ratatui::layout::Position::new(scrollbar_x, bottom_track_y)).unwrap().symbol(),
+        "█"
+    );
+}
