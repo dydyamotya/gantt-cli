@@ -312,6 +312,16 @@ enum TaskField {
     Dependencies,
 }
 
+const TASK_FIELDS: [TaskField; 7] = [
+    TaskField::Name,
+    TaskField::AssignedTo,
+    TaskField::StartDate,
+    TaskField::EndDate,
+    TaskField::Duration,
+    TaskField::Progress,
+    TaskField::Dependencies,
+];
+
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum ProjectField {
     Name,
@@ -353,6 +363,8 @@ struct App {
     current_file_path: PathBuf,
     todo_list_open: bool,
     todo_modal_return_focus: Option<FocusArea>,
+    task_modal_open: bool,
+    task_modal_field: TaskField,
     highlight_mode: HighlightMode,
     is_dirty: bool,
     quit_pending: bool,
@@ -614,6 +626,8 @@ impl App {
             current_file_path: data_path,
             todo_list_open: false,
             todo_modal_return_focus: None,
+            task_modal_open: false,
+            task_modal_field: TaskField::Name,
             highlight_mode: HighlightMode::Today,
             is_dirty: false,
             quit_pending: false,
@@ -1159,6 +1173,32 @@ impl App {
         self.todo_subtask_index = None;
         self.editing_todo_name = false;
         self.editing_subtask = false;
+        self.input_mode = InputMode::Normal;
+        self.input_buffer.clear();
+    }
+
+    fn open_task_modal(&mut self) {
+        let has_selected_task = self.focus_area == FocusArea::Tasks
+            && self.table_state.selected()
+                .and_then(|index| self.get_current_project().tasks.get(index))
+                .is_some();
+        if !has_selected_task {
+            self.status_message = "Select a task to open the Task Modal.".to_string();
+            return;
+        }
+        self.task_modal_field = self.selected_task_field;
+        self.task_modal_open = true;
+        self.input_mode = InputMode::Normal;
+        self.input_buffer.clear();
+    }
+
+    fn close_task_modal(&mut self) {
+        self.task_modal_open = false;
+        self.focus_area = FocusArea::Tasks;
+        self.selected_task_field = self.task_modal_field;
+        if !task_field_visible(self, self.selected_task_field) {
+            self.selected_task_field = TaskField::Name;
+        }
         self.input_mode = InputMode::Normal;
         self.input_buffer.clear();
     }
@@ -1838,6 +1878,12 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    // Handle the task modal - it captures all keyboard input while open
+    if app.task_modal_open {
+        handle_task_modal_normal(app, key);
+        return;
+    }
+
     // The todo modal captures all keyboard input while open
     if app.todo_list_open {
         handle_todo_modal_normal(app, key);
@@ -1995,6 +2041,7 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
             app.status_message = "Moved calendar right by 1 day.".to_string();
         }
         KeyCode::Char('T') => app.toggle_todo_list(),
+        KeyCode::Char('o') => app.open_task_modal(),
         KeyCode::Char('+') => app.add_selected_task_to_todo(),
         KeyCode::Char('N') => app.next_project(),
         KeyCode::Char('P') => app.previous_project(),
@@ -2024,19 +2071,7 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 }
                 FocusArea::Tasks => {
                     if let Some(selected_index) = app.table_state.selected() {
-                        let current_project = app.get_current_project();
-                        let is_editable = match app.selected_task_field {
-                            TaskField::StartDate => {
-                                let task = &current_project.tasks[selected_index];
-                                task.dependencies.is_empty() || task.dependencies.iter().all(|dep_id| {
-                                    current_project.tasks.iter()
-                                        .find(|t| t.id == *dep_id)
-                                        .map_or(false, |t| t.progress == 100)
-                                })
-                            }
-                            _ => true,
-                        };
-                        if is_editable {
+                        if task_field_is_editable(app, selected_index, app.selected_task_field) {
                             app.input_mode = InputMode::Editing;
                             load_buffer_for_editing(app);
                         } else {
@@ -2201,7 +2236,113 @@ fn handle_todo_modal_normal(app: &mut App, key: KeyEvent) {
     }
 }
 
+fn task_field_is_editable(app: &App, task_index: usize, field: TaskField) -> bool {
+    if field != TaskField::StartDate {
+        return true;
+    }
+    let current_project = app.get_current_project();
+    let Some(task) = current_project.tasks.get(task_index) else {
+        return false;
+    };
+    task.dependencies.is_empty() || task.dependencies.iter().all(|dep_id| {
+        current_project.tasks.iter()
+            .find(|t| t.id == *dep_id)
+            .map_or(false, |t| t.progress == 100)
+    })
+}
+
+fn move_task_modal_field(app: &mut App, delta: i32) {
+    let current = TASK_FIELDS.iter().position(|&field| field == app.task_modal_field).unwrap_or(0);
+    let next = (current as i32 + delta).clamp(0, TASK_FIELDS.len() as i32 - 1) as usize;
+    app.task_modal_field = TASK_FIELDS[next];
+}
+
+fn handle_task_modal_normal(app: &mut App, key: KeyEvent) {
+    if key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
+        return;
+    }
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => app.close_task_modal(),
+        KeyCode::Char('j') | KeyCode::Down => move_task_modal_field(app, 1),
+        KeyCode::Char('k') | KeyCode::Up => move_task_modal_field(app, -1),
+        KeyCode::Enter => {
+            if let Some(index) = app.table_state.selected() {
+                if app.get_current_project().tasks.get(index).is_none() {
+                    return;
+                }
+                let field = app.task_modal_field;
+                if !task_field_is_editable(app, index, field) {
+                    app.status_message = "Cannot edit Start Date: dependencies are not all finished.".to_string();
+                    return;
+                }
+                app.input_mode = InputMode::Editing;
+                load_buffer_for_editing(app);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_task_modal_editing(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => {
+            let buffer = &mut app.input_buffer;
+            let last_word_start = buffer.trim_end_matches(|c: char| c.is_whitespace())
+                .rfind(|c: char| c.is_whitespace())
+                .map_or(0, |i| i + 1);
+            buffer.truncate(last_word_start);
+        }
+        KeyCode::Enter => {
+            let Some(index) = app.table_state.selected() else {
+                app.input_mode = InputMode::Normal;
+                app.input_buffer.clear();
+                return;
+            };
+            let field = app.task_modal_field;
+            let value = app.input_buffer.clone();
+            let mut snapshot_projects = app.all_projects.clone();
+            snapshot_projects.active_project_index = app.current_project_index;
+            let snapshot_deleted = app.deleted_projects.clone();
+            let snapshot_config = app.config.clone();
+            match apply_task_field_input(app, index, field, &value) {
+                TaskFieldSaveResult::Changed => {
+                    app.history.push(HistoryState {
+                        all_projects: snapshot_projects,
+                        deleted_projects: snapshot_deleted,
+                        config: snapshot_config,
+                    });
+                    app.redo_history.clear();
+                    app.is_dirty = true;
+                    app.input_mode = InputMode::Normal;
+                    app.input_buffer.clear();
+                    app.recalculate_schedule();
+                }
+                TaskFieldSaveResult::Unchanged => {
+                    app.input_mode = InputMode::Normal;
+                    app.input_buffer.clear();
+                }
+                TaskFieldSaveResult::Invalid => {
+                    // Stay in editing mode so the user can correct the value.
+                }
+            }
+        }
+        KeyCode::Esc => {
+            app.input_mode = InputMode::Normal;
+            app.input_buffer.clear();
+        }
+        KeyCode::Char(c) if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT => {
+            app.input_buffer.push(c);
+        }
+        KeyCode::Backspace => { app.input_buffer.pop(); }
+        _ => {}
+    }
+}
+
 fn handle_editing_mode(app: &mut App, key: KeyEvent) {
+    if app.task_modal_open {
+        handle_task_modal_editing(app, key);
+        return;
+    }
 
     match key.code {
         KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => {
@@ -2366,31 +2507,23 @@ fn task_field_visible(app: &App, field: TaskField) -> bool {
 
 fn select_next_field(app: &mut App) {
     if let FocusArea::Tasks = app.focus_area {
-        const FIELDS: [TaskField; 7] = [
-            TaskField::Name, TaskField::AssignedTo, TaskField::StartDate,
-            TaskField::EndDate, TaskField::Duration, TaskField::Progress, TaskField::Dependencies,
-        ];
-        let cur = FIELDS.iter().position(|&f| f == app.selected_task_field).unwrap_or(0);
-        let mut next = (cur + 1) % FIELDS.len();
-        while next != cur && !task_field_visible(app, FIELDS[next]) {
-            next = (next + 1) % FIELDS.len();
+        let cur = TASK_FIELDS.iter().position(|&f| f == app.selected_task_field).unwrap_or(0);
+        let mut next = (cur + 1) % TASK_FIELDS.len();
+        while next != cur && !task_field_visible(app, TASK_FIELDS[next]) {
+            next = (next + 1) % TASK_FIELDS.len();
         }
-        app.selected_task_field = FIELDS[next];
+        app.selected_task_field = TASK_FIELDS[next];
     }
 }
 
 fn select_previous_field(app: &mut App) {
     if let FocusArea::Tasks = app.focus_area {
-        const FIELDS: [TaskField; 7] = [
-            TaskField::Name, TaskField::AssignedTo, TaskField::StartDate,
-            TaskField::EndDate, TaskField::Duration, TaskField::Progress, TaskField::Dependencies,
-        ];
-        let cur = FIELDS.iter().position(|&f| f == app.selected_task_field).unwrap_or(0);
-        let mut prev = (cur + FIELDS.len() - 1) % FIELDS.len();
-        while prev != cur && !task_field_visible(app, FIELDS[prev]) {
-            prev = (prev + FIELDS.len() - 1) % FIELDS.len();
+        let cur = TASK_FIELDS.iter().position(|&f| f == app.selected_task_field).unwrap_or(0);
+        let mut prev = (cur + TASK_FIELDS.len() - 1) % TASK_FIELDS.len();
+        while prev != cur && !task_field_visible(app, TASK_FIELDS[prev]) {
+            prev = (prev + TASK_FIELDS.len() - 1) % TASK_FIELDS.len();
         }
-        app.selected_task_field = FIELDS[prev];
+        app.selected_task_field = TASK_FIELDS[prev];
     }
 }
 
@@ -2407,6 +2540,26 @@ fn go_to_bottom(app: &mut App) {
         let last_index = app.get_current_project().tasks.len() - 1;
         app.table_state.select(Some(last_index));
         app.focus_area = FocusArea::Tasks;
+    }
+}
+
+fn task_field_edit_text(app: &App, task_index: usize, field: TaskField) -> String {
+    let date_format = &app.config.date_format;
+    let task = &app.get_current_project().tasks[task_index];
+    match field {
+        TaskField::Name => task.name.clone(),
+        TaskField::AssignedTo => task.assigned_to.clone(),
+        TaskField::Duration => task.duration.to_string(),
+        TaskField::Progress => task.progress.to_string(),
+        TaskField::Dependencies => {
+            let display_ids = app.generate_task_display_ids();
+            task.dependencies.iter()
+                .map(|dep_id| display_ids.get(dep_id).cloned().unwrap_or_else(|| "?".to_string()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+        TaskField::EndDate => task.end_date.map_or("".to_string(), |d| format_date_input(d, date_format)),
+        TaskField::StartDate => task.manual_start_date.map_or("".to_string(), |d| format_date_input(d, date_format)),
     }
 }
 
@@ -2427,6 +2580,14 @@ fn load_buffer_for_editing(app: &mut App) {
         }
         return;
     }
+    if app.task_modal_open {
+        if let Some(index) = app.table_state.selected() {
+            if index < app.get_current_project().tasks.len() {
+                app.input_buffer = task_field_edit_text(app, index, app.task_modal_field);
+            }
+        }
+        return;
+    }
     let current_project = app.get_current_project();
     match app.focus_area {
         FocusArea::Project(ProjectField::Name) => app.input_buffer = current_project.project_name.clone(),
@@ -2434,26 +2595,171 @@ fn load_buffer_for_editing(app: &mut App) {
         FocusArea::Project(ProjectField::EndDate) => app.input_buffer = current_project.project_end_date.map_or_else(|| "".to_string(), |d| format_date_input(d, &date_format)),
         FocusArea::Tasks => {
             if let Some(index) = app.table_state.selected() {
-                let task = &current_project.tasks[index];
-                app.input_buffer = match app.selected_task_field {
-                    TaskField::Name => task.name.clone(),
-                    TaskField::AssignedTo => task.assigned_to.clone(),
-                    TaskField::Duration => task.duration.to_string(),
-                    TaskField::Progress => task.progress.to_string(),
-                    TaskField::Dependencies => {
-                        let display_ids = app.generate_task_display_ids();
-                        task.dependencies.iter()
-                            .map(|dep_id| display_ids.get(dep_id).cloned().unwrap_or_else(|| "?".to_string()))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    },
-                    TaskField::EndDate => task.end_date.map_or("".to_string(), |d| format_date_input(d, &date_format)),
-                    TaskField::StartDate => task.manual_start_date.map_or("".to_string(), |d| format_date_input(d, &date_format)),
-                };
+                let field = app.selected_task_field;
+                app.input_buffer = task_field_edit_text(app, index, field);
             }
         }
         FocusArea::NtfyTopic => {
             app.input_buffer = app.config.ntfy_topic.clone().unwrap_or_default();
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TaskFieldSaveResult {
+    Invalid,
+    Unchanged,
+    Changed,
+}
+
+fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: &str) -> TaskFieldSaveResult {
+    let date_format = app.config.date_format.clone();
+    let invalid_date_message = format!("Invalid date. Expected format {} or 'today'.", date_format);
+    match field {
+        TaskField::Dependencies => {
+            let display_ids = app.generate_task_display_ids();
+            let reverse_id_map: HashMap<String, u32> = display_ids.iter().map(|(id, display)| (display.clone(), *id)).collect();
+            let task_ids: HashSet<u32> = app.get_current_project().tasks.iter().map(|task| task.id).collect();
+
+            let mut invalid_entries: Vec<String> = Vec::new();
+            let new_deps: Vec<u32> = input.split(',')
+                .filter_map(|s| {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() { return None; }
+                    if let Some(id) = reverse_id_map.get(trimmed) {
+                        return Some(*id);
+                    }
+                    if let Ok(id) = trimmed.parse::<u32>() {
+                        if task_ids.contains(&id) {
+                            return Some(id);
+                        }
+                    }
+                    invalid_entries.push(trimmed.to_string());
+                    None
+                })
+                .collect();
+            if !invalid_entries.is_empty() {
+                app.status_message = format!("Unknown dependency ID(s) ignored: {}", invalid_entries.join(", "));
+            }
+
+            let task = &mut app.get_current_project_mut().tasks[index];
+            let old_deps = task.dependencies.clone();
+            let old_manual_start = task.manual_start_date;
+            task.dependencies = new_deps;
+            if !task.dependencies.is_empty() {
+                task.manual_start_date = None;
+            }
+            if task.dependencies == old_deps && task.manual_start_date == old_manual_start {
+                TaskFieldSaveResult::Unchanged
+            } else {
+                TaskFieldSaveResult::Changed
+            }
+        }
+        TaskField::EndDate => {
+            let start_date = app.get_current_project().tasks[index].start_date;
+            let Some(end) = parse_date_input(input, &date_format) else {
+                app.status_message = invalid_date_message;
+                return TaskFieldSaveResult::Invalid;
+            };
+            let Some(start) = start_date else {
+                app.status_message = "Cannot set end date: task has no start date yet.".to_string();
+                return TaskFieldSaveResult::Invalid;
+            };
+            let new_duration = (end - start).num_days() + 1;
+            if new_duration >= 1 {
+                let task = &mut app.get_current_project_mut().tasks[index];
+                let old_duration = task.duration;
+                task.duration = new_duration;
+                if old_duration == new_duration {
+                    TaskFieldSaveResult::Unchanged
+                } else {
+                    TaskFieldSaveResult::Changed
+                }
+            } else {
+                app.status_message = "End date must be on or after start date.".to_string();
+                TaskFieldSaveResult::Invalid
+            }
+        }
+        TaskField::StartDate => {
+            if input.is_empty() {
+                let task = &mut app.get_current_project_mut().tasks[index];
+                let old_manual_start = task.manual_start_date;
+                task.manual_start_date = None;
+                if old_manual_start.is_none() {
+                    TaskFieldSaveResult::Unchanged
+                } else {
+                    TaskFieldSaveResult::Changed
+                }
+            } else if let Some(new_start) = parse_date_input(input, &date_format) {
+                let (changed, had_deps) = {
+                    let task = &mut app.get_current_project_mut().tasks[index];
+                    let old_manual_start = task.manual_start_date;
+                    let old_deps = task.dependencies.clone();
+                    task.manual_start_date = Some(new_start);
+                    let had_deps = !task.dependencies.is_empty();
+                    task.dependencies.clear();
+                    (task.manual_start_date != old_manual_start || task.dependencies != old_deps, had_deps)
+                };
+                if had_deps {
+                    app.status_message = "Dependencies cleared for task with manual start date.".to_string();
+                }
+                if changed {
+                    TaskFieldSaveResult::Changed
+                } else {
+                    TaskFieldSaveResult::Unchanged
+                }
+            } else {
+                app.status_message = invalid_date_message;
+                TaskFieldSaveResult::Invalid
+            }
+        }
+        TaskField::Name => {
+            let task = &mut app.get_current_project_mut().tasks[index];
+            if task.name == input {
+                TaskFieldSaveResult::Unchanged
+            } else {
+                task.name = input.to_string();
+                TaskFieldSaveResult::Changed
+            }
+        }
+        TaskField::AssignedTo => {
+            let task = &mut app.get_current_project_mut().tasks[index];
+            if task.assigned_to == input {
+                TaskFieldSaveResult::Unchanged
+            } else {
+                task.assigned_to = input.to_string();
+                TaskFieldSaveResult::Changed
+            }
+        }
+        TaskField::Duration => {
+            let task_start = {
+                let project = app.get_current_project();
+                project.tasks[index].start_date.unwrap_or(project.project_start_date)
+            };
+            let Some(duration) = parse_duration_input(input, task_start) else {
+                app.status_message = "Invalid duration: enter a positive number within the supported date range, optionally followed by w/m/y.".to_string();
+                return TaskFieldSaveResult::Invalid;
+            };
+            let task = &mut app.get_current_project_mut().tasks[index];
+            if task.duration == duration {
+                TaskFieldSaveResult::Unchanged
+            } else {
+                task.duration = duration;
+                TaskFieldSaveResult::Changed
+            }
+        }
+        TaskField::Progress => {
+            let Some(progress) = parse_progress_input(input) else {
+                app.status_message = "Invalid progress: enter a non-negative number.".to_string();
+                return TaskFieldSaveResult::Invalid;
+            };
+            let task = &mut app.get_current_project_mut().tasks[index];
+            if task.progress == progress {
+                TaskFieldSaveResult::Unchanged
+            } else {
+                task.progress = progress;
+                TaskFieldSaveResult::Changed
+            }
         }
     }
 }
@@ -2529,90 +2835,7 @@ fn save_buffer_to_task(app: &mut App) {
         }
         FocusArea::Tasks => {
             if let Some(index) = selected_table_index {
-                if selected_task_field == TaskField::Dependencies {
-                    let display_ids = app.generate_task_display_ids();
-                    let reverse_id_map: HashMap<String, u32> = display_ids.iter().map(|(id, display)| (display.clone(), *id)).collect();
-                    let task_ids: HashSet<u32> = app.get_current_project().tasks.iter().map(|task| task.id).collect();
-
-                    let mut invalid_entries: Vec<String> = Vec::new();
-                    let new_deps: Vec<u32> = input_buffer_owned.split(',')
-                        .filter_map(|s| {
-                            let trimmed = s.trim();
-                            if trimmed.is_empty() { return None; }
-                            if let Some(id) = reverse_id_map.get(trimmed) {
-                                return Some(*id);
-                            }
-                            if let Ok(id) = trimmed.parse::<u32>() {
-                                if task_ids.contains(&id) {
-                                    return Some(id);
-                                }
-                            }
-                            invalid_entries.push(trimmed.to_string());
-                            None
-                        })
-                        .collect();
-                    if !invalid_entries.is_empty() {
-                        app.status_message = format!("Unknown dependency ID(s) ignored: {}", invalid_entries.join(", "));
-                    }
-                    
-                    let task = &mut app.get_current_project_mut().tasks[index];
-                    task.dependencies = new_deps;
-                    if !task.dependencies.is_empty() {
-                        task.manual_start_date = None;
-                    }
-                } else if selected_task_field == TaskField::EndDate {
-                    let start_date = app.get_current_project().tasks[index].start_date;
-                    let new_end = parse_date_input(&input_buffer_owned, &date_format);
-                    if new_end.is_none() {
-                        app.status_message = invalid_date_message.clone();
-                    }
-                    if let Some(end) = new_end {
-                        if let Some(start) = start_date {
-                            let new_duration = (end - start).num_days() + 1;
-                            if new_duration >= 1 {
-                                app.get_current_project_mut().tasks[index].duration = new_duration;
-                            } else {
-                                app.status_message = "End date must be on or after start date.".to_string();
-                            }
-                        } else {
-                            app.status_message = "Cannot set end date: task has no start date yet.".to_string();
-                        }
-                    }
-                } else {
-                    let task_start = app.get_current_project().tasks[index].start_date.unwrap_or(app.get_current_project().project_start_date);
-                    let task = &mut app.get_current_project_mut().tasks[index];
-                    match selected_task_field {
-                        TaskField::Name => task.name = input_buffer_owned.clone(),
-                        TaskField::AssignedTo => task.assigned_to = input_buffer_owned.clone(),
-                        TaskField::Duration => {
-                            if let Some(duration) = parse_duration_input(&input_buffer_owned, task_start) { task.duration = duration; }
-                            else { app.status_message = "Invalid duration: enter a positive number within the supported date range, optionally followed by w/m/y.".to_string(); }
-                        },
-                        TaskField::Progress => {
-                            if let Some(progress) = parse_progress_input(&input_buffer_owned) { task.progress = progress; }
-                            else { app.status_message = "Invalid progress: enter a non-negative number.".to_string(); }
-                        },
-                        TaskField::StartDate => {
-                            if input_buffer_owned.is_empty() {
-                                task.manual_start_date = None;
-                            } else {
-                                let new_start = parse_date_input(&input_buffer_owned, &date_format);
-                                if let Some(new_start) = new_start {
-                                    // Keep existing duration; end date is recalculated from start + duration
-                                    task.manual_start_date = Some(new_start);
-                                    let had_deps = !task.dependencies.is_empty();
-                                    task.dependencies.clear();
-                                    if had_deps {
-                                        app.status_message = "Dependencies cleared for task with manual start date.".to_string();
-                                    }
-                                } else {
-                                    app.status_message = invalid_date_message.clone();
-                                }
-                            }
-                        }
-                        _ => {} // Dependencies and EndDate cases are handled above
-                    }
-                }
+                let _ = apply_task_field_input(app, index, selected_task_field, &input_buffer_owned);
             }
         }
         FocusArea::NtfyTopic => {
@@ -2707,7 +2930,7 @@ fn ui(frame: &mut Frame, app: &mut App) {
     render_footer(frame, footer_area, app);
 
     if let InputMode::Editing = app.input_mode {
-        if !app.todo_list_open {
+        if !app.todo_list_open && !app.task_modal_open {
         match app.focus_area {
             FocusArea::Project(field) => {
                 let y_offset = match field {
@@ -2792,6 +3015,11 @@ fn ui(frame: &mut Frame, app: &mut App) {
         }
     }
 
+    // Render task modal popup overlay
+    if app.task_modal_open {
+        render_task_modal(frame, app);
+    }
+
     // Render todo list popup overlay
     if app.todo_list_open {
         render_todo_list(frame, app);
@@ -2806,6 +3034,79 @@ fn ui(frame: &mut Frame, app: &mut App) {
     if app.help_open {
         render_help_screen(frame, app);
     }
+}
+
+fn render_task_modal(frame: &mut Frame, app: &App) {
+    let area = centered_rect(60, 75, frame.area());
+    frame.render_widget(Clear, area);
+    let palette = Palette::for_theme(app.config.theme);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title("Task Modal (j/k: Field, Enter: Edit, Esc/q: Close)")
+        .border_style(Style::default().fg(palette.warm_accent));
+
+    let Some(index) = app.table_state.selected() else {
+        frame.render_widget(Paragraph::new("No task selected.").block(block), area);
+        return;
+    };
+    let Some(task) = app.get_current_project().tasks.get(index) else {
+        frame.render_widget(Paragraph::new("No task selected.").block(block), area);
+        return;
+    };
+
+    let date_format = app.config.date_format.as_str();
+    let format_date = |date: Option<NaiveDate>| {
+        date.map_or_else(|| "-".to_string(), |d| format_date_input(d, date_format))
+    };
+    let display_ids = app.generate_task_display_ids();
+    let outline_id = display_ids.get(&task.id).cloned().unwrap_or_else(|| "-".to_string());
+    let parent = task.parent_id
+        .and_then(|id| display_ids.get(&id).cloned())
+        .unwrap_or_else(|| "-".to_string());
+    let manual_start = task.manual_start_date
+        .map_or_else(|| "(auto)".to_string(), |d| format_date_input(d, date_format));
+    let dependencies = task.dependencies.iter()
+        .map(|dep_id| display_ids.get(dep_id).cloned().unwrap_or_else(|| "?".to_string()))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let rows = vec![
+        (None, "Outline ID", outline_id),
+        (Some(TaskField::Name), "Name", task.name.clone()),
+        (Some(TaskField::AssignedTo), "Assigned To", task.assigned_to.clone()),
+        (Some(TaskField::StartDate), "Manual Start Date", manual_start),
+        (None, "Scheduled Start", format_date(task.start_date)),
+        (Some(TaskField::EndDate), "End Date", format_date(task.end_date)),
+        (None, "Scheduled End", format_date(task.end_date)),
+        (Some(TaskField::Duration), "Duration", task.duration.to_string()),
+        (Some(TaskField::Progress), "Progress", task.progress.to_string()),
+        (Some(TaskField::Dependencies), "Dependencies", dependencies),
+        (None, "Parent", parent),
+    ];
+
+    let lines: Vec<Line> = rows.into_iter().map(|(field, label, value)| {
+        let is_selected = field == Some(app.task_modal_field);
+        let is_editing = is_selected && app.input_mode == InputMode::Editing;
+        let displayed_value = if is_editing {
+            format!("{}_", app.input_buffer)
+        } else {
+            value
+        };
+        let text = format!("  {:<18} {}", label, displayed_value);
+        let style = if is_selected {
+            if is_editing {
+                Style::default().fg(palette.edit_cell_fg).bg(palette.edit_cell_bg)
+            } else {
+                Style::default().fg(palette.on_focus_fg).bg(palette.focus_bg)
+            }
+        } else {
+            Style::default().fg(palette.primary_fg)
+        };
+        Line::from(Span::styled(text, style))
+    }).collect();
+
+    frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn render_todo_list(frame: &mut Frame, app: &mut App) {
@@ -2905,7 +3206,7 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
         ])
         .split(inner_area);
 
-    let background_active = !app.todo_list_open;
+    let background_active = !app.todo_list_open && !app.task_modal_open;
     let name_style = if background_active && app.focus_area == FocusArea::Project(ProjectField::Name) { Style::default().bg(palette.focus_bg) } else { Style::default() };
     let start_date_style = if background_active && app.focus_area == FocusArea::Project(ProjectField::StartDate) { Style::default().bg(palette.focus_bg) } else { Style::default() };
     let end_date_style = if background_active && app.focus_area == FocusArea::Project(ProjectField::EndDate) { Style::default().bg(palette.focus_bg) } else { Style::default() };
@@ -3055,7 +3356,7 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
         ];
 
         let mut other_cells: Vec<Cell> = cells_data.iter().map(|(field, data)| {
-            let is_active_cell = !app.todo_list_open && is_selected_row && app.focus_area == FocusArea::Tasks && app.selected_task_field == *field;
+            let is_active_cell = !app.todo_list_open && !app.task_modal_open && is_selected_row && app.focus_area == FocusArea::Tasks && app.selected_task_field == *field;
             let style = if is_active_cell {
                 match app.input_mode {
                     InputMode::Editing => Style::default().fg(palette.edit_cell_fg).bg(palette.edit_cell_bg),
@@ -3174,7 +3475,7 @@ fn render_gantt_chart(frame: &mut Frame, area: Rect, app: &mut App) {
 
     for (i, task) in current_project.tasks.iter().enumerate() {
         let is_parent = parent_ids.contains(&task.id);
-        let is_selected = !app.todo_list_open && app.focus_area == FocusArea::Tasks && app.table_state.selected() == Some(i);
+        let is_selected = !app.todo_list_open && !app.task_modal_open && app.focus_area == FocusArea::Tasks && app.table_state.selected() == Some(i);
 
         let is_today_task = task.start_date.map_or(false, |start| {
             task.end_date.map_or(false, |end| app.today >= start && app.today <= end)
@@ -3388,8 +3689,15 @@ fn render_help_screen(frame: &mut Frame, app: &App) {
         Line::from("  s                Add subtask"),
         Line::from("  D                Delete task"),
         Line::from("  Enter            Edit selected field"),
+        Line::from("  o                Open task modal (edit all task fields)"),
         Line::from("  > / <            Indent/unindent task"),
         Line::from("  K/J              Move task up/down"),
+        Line::from(""),
+        Line::from(Span::styled("TASK MODAL", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
+        Line::from("  j/k, Up/Down     Move between editable fields"),
+        Line::from("  Enter            Edit / commit selected field"),
+        Line::from("  Esc              Cancel edit, or close modal"),
+        Line::from("  q                Close modal (does not quit app)"),
         Line::from(""),
         Line::from(Span::styled("TODO LIST", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
         Line::from("  T / Esc / q      Open/close todo modal (q closes modal, not app)"),

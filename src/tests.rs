@@ -438,6 +438,258 @@ fn ctrl_f_is_available_inside_todo_modal() {
 }
 
 #[test]
+fn task_modal_opens_from_focused_task_and_captures_input() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(None);
+    key(&mut app, KeyCode::Char('o'));
+    assert!(!app.task_modal_open);
+    assert_eq!(app.status_message, "Select a task to open the Task Modal.");
+
+    app.focus_area = FocusArea::Project(ProjectField::Name);
+    app.table_state.select(Some(0));
+    key(&mut app, KeyCode::Char('o'));
+    assert!(!app.task_modal_open);
+
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Progress;
+    key(&mut app, KeyCode::Char('o'));
+    assert!(app.task_modal_open);
+    assert_eq!(app.task_modal_field, TaskField::Progress);
+
+    app.status_message = "untouched".into();
+    ctrl(&mut app, 's');
+    assert_eq!(app.status_message, "untouched");
+    key(&mut app, KeyCode::Char('T'));
+    assert!(!app.todo_list_open);
+    key(&mut app, KeyCode::Char('?'));
+    assert!(!app.help_open);
+    key(&mut app, KeyCode::Char('D'));
+    assert_eq!(app.get_current_project().tasks.len(), 1);
+    key(&mut app, KeyCode::Char('o'));
+    assert!(app.task_modal_open);
+
+    key(&mut app, KeyCode::Char('q'));
+    assert!(!app.task_modal_open);
+    assert!(!app.should_quit);
+    assert_eq!(app.focus_area, FocusArea::Tasks);
+    assert_eq!(app.selected_task_field, TaskField::Progress);
+}
+
+#[test]
+fn task_modal_navigation_clamps_through_editable_fields_only() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Name;
+    key(&mut app, KeyCode::Char('o'));
+
+    key(&mut app, KeyCode::Down);
+    assert_eq!(app.task_modal_field, TaskField::AssignedTo);
+    key(&mut app, KeyCode::Up);
+    assert_eq!(app.task_modal_field, TaskField::Name);
+
+    for expected in &TASK_FIELDS[1..] {
+        key(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.task_modal_field, *expected);
+    }
+    key(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.task_modal_field, TaskField::Dependencies);
+    for expected in TASK_FIELDS[..TASK_FIELDS.len() - 1].iter().rev() {
+        key(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.task_modal_field, *expected);
+    }
+    key(&mut app, KeyCode::Char('k'));
+    assert_eq!(app.task_modal_field, TaskField::Name);
+}
+
+#[test]
+fn task_modal_edits_commit_per_field_recalculate_and_undo() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Duration;
+    key(&mut app, KeyCode::Char('o'));
+
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    assert_eq!(app.input_buffer, "3");
+    app.input_buffer = "5".into();
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert!(app.task_modal_open);
+    assert_eq!(app.get_current_project().tasks[0].duration, 5);
+    assert_eq!(app.get_current_project().tasks[0].end_date, add_days(date(), 4));
+    assert!(app.is_dirty);
+    assert_eq!(app.history.len(), 1);
+
+    key(&mut app, KeyCode::Char('k'));
+    key(&mut app, KeyCode::Char('k'));
+    key(&mut app, KeyCode::Char('k'));
+    assert_eq!(app.task_modal_field, TaskField::AssignedTo);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_buffer, "Tester");
+    app.input_buffer = "Alice".into();
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.get_current_project().tasks[0].assigned_to, "Alice");
+    assert_eq!(app.history.len(), 2);
+
+    key(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.get_current_project().tasks[0].assigned_to, "Alice");
+    assert_eq!(app.history.len(), 2);
+
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.task_modal_open);
+    assert_eq!(app.selected_task_field, TaskField::AssignedTo);
+    key(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.get_current_project().tasks[0].assigned_to, "Tester");
+    key(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.get_current_project().tasks[0].duration, 3);
+    assert_eq!(app.get_current_project().tasks[0].end_date, add_days(date(), 2));
+}
+
+#[test]
+fn task_modal_invalid_and_unchanged_edits_stay_and_skip_history() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Duration;
+    key(&mut app, KeyCode::Char('o'));
+
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert!(app.task_modal_open);
+    assert_eq!(app.history.len(), 0);
+    assert!(!app.is_dirty);
+
+    key(&mut app, KeyCode::Enter);
+    app.input_buffer = "bad".into();
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    assert_eq!(app.get_current_project().tasks[0].duration, 3);
+    assert_eq!(app.history.len(), 0);
+    assert!(!app.is_dirty);
+    assert!(app.status_message.contains("Invalid duration"));
+
+    app.input_buffer = "4".into();
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert_eq!(app.get_current_project().tasks[0].duration, 4);
+    assert_eq!(app.history.len(), 1);
+    assert!(app.is_dirty);
+
+    key(&mut app, KeyCode::Enter);
+    app.input_buffer = "9".into();
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert!(app.task_modal_open);
+    assert_eq!(app.get_current_project().tasks[0].duration, 4);
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.task_modal_open);
+}
+
+#[test]
+fn task_modal_start_date_respects_incomplete_dependencies() {
+    let mut app = app(vec![task(1, None, &[], 2), task(2, None, &[1], 1)]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(1));
+    app.selected_task_field = TaskField::StartDate;
+    key(&mut app, KeyCode::Char('o'));
+
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert_eq!(app.status_message, "Cannot edit Start Date: dependencies are not all finished.");
+
+    app.get_current_project_mut().tasks[0].progress = 100;
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    assert_eq!(app.input_buffer, "");
+    app.input_buffer = "12/31/2027".into();
+    key(&mut app, KeyCode::Enter);
+    let task = &app.get_current_project().tasks[1];
+    assert_eq!(task.manual_start_date, NaiveDate::from_ymd_opt(2027, 12, 31));
+    assert!(task.dependencies.is_empty());
+    assert_eq!(app.status_message, "Dependencies cleared for task with manual start date.");
+    assert_eq!(app.history.len(), 1);
+    assert!(app.task_modal_open);
+}
+
+#[test]
+fn task_modal_edits_name_progress_dependencies_and_end_date() {
+    let mut app = app(vec![task(1, None, &[], 3), task(2, None, &[], 2)]);
+    app.get_current_project_mut().tasks[1].manual_start_date = Some(date());
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Name;
+    key(&mut app, KeyCode::Char('o'));
+
+    key(&mut app, KeyCode::Enter);
+    app.input_buffer = "Renamed".into();
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.get_current_project().tasks[0].name, "Renamed");
+    for _ in 0..5 {
+        key(&mut app, KeyCode::Char('j'));
+    }
+    assert_eq!(app.task_modal_field, TaskField::Progress);
+    key(&mut app, KeyCode::Enter);
+    app.input_buffer = "256".into();
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.get_current_project().tasks[0].progress, 100);
+
+    key(&mut app, KeyCode::Esc);
+    app.table_state.select(Some(1));
+    app.selected_task_field = TaskField::Dependencies;
+    key(&mut app, KeyCode::Char('o'));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_buffer, "");
+    app.input_buffer = "1, bogus".into();
+    key(&mut app, KeyCode::Enter);
+    let task = &app.get_current_project().tasks[1];
+    assert_eq!(task.dependencies, vec![1]);
+    assert_eq!(task.manual_start_date, None);
+    assert!(app.status_message.contains("Unknown dependency ID(s) ignored: bogus"));
+
+    for _ in 0..3 {
+        key(&mut app, KeyCode::Char('k'));
+    }
+    assert_eq!(app.task_modal_field, TaskField::EndDate);
+    key(&mut app, KeyCode::Enter);
+    app.input_buffer = "10/23/2026".into();
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.get_current_project().tasks[1].duration, 4);
+}
+
+#[test]
+fn task_modal_renders_all_fields_when_columns_hidden_and_keeps_input_inside_modal() {
+    let mut app = app(vec![task(1, None, &[], 3), task(2, Some(1), &[], 2)]);
+    app.config.column_visibility = ColumnVisibility {
+        assigned_to: false, start_date: false, end_date: false,
+        duration: false, progress: false, dependencies: false,
+    };
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(1));
+    app.selected_task_field = TaskField::Name;
+    key(&mut app, KeyCode::Char('o'));
+    key(&mut app, KeyCode::Enter);
+    app.input_buffer = "SECRET".into();
+
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+    for label in [
+        "Outline ID", "Name", "Assigned To", "Manual Start Date", "Scheduled Start",
+        "End Date", "Scheduled End", "Duration", "Progress", "Dependencies", "Parent",
+    ] {
+        assert!(rendered.contains(label), "missing modal label: {label}");
+    }
+    assert_eq!(rendered.matches("SECRET").count(), 1, "input leaked into background");
+    assert!(rendered.contains("SECRET_"));
+}
+
+#[test]
 fn all_date_editors_accept_configured_format_dates() {
     let expected = NaiveDate::from_ymd_opt(2027, 12, 31).unwrap();
     assert_eq!(parse_date_input("12/31/2027", DEFAULT_DATE_FORMAT), Some(expected));
@@ -700,6 +952,13 @@ fn both_themes_render_all_surfaces() {
         terminal.draw(|frame| ui(frame, &mut app)).unwrap();
         app.help_open = false;
         app.column_config_open = true;
+        terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+        app.column_config_open = false;
+        app.task_modal_open = true;
+        app.table_state.select(Some(0));
+        app.task_modal_field = TaskField::Name;
+        app.input_mode = InputMode::Editing;
+        app.input_buffer = "Edit".into();
         terminal.draw(|frame| ui(frame, &mut app)).unwrap();
     }
 }

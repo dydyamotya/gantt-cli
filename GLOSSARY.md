@@ -49,6 +49,10 @@ _Avoid_: Plan, calendar
 The completed percentage of a task, from 0 to 100. A task at 100 is complete.
 _Avoid_: Completion, status
 
+**Task Modal**:
+The modal view of a single Task's fields for editing that Task in one place. It takes exclusive input while open and closing it returns to the previously selected Task and field in the task table.
+_Avoid_: Task panel, task popup, details view
+
 ### Todos
 
 **Todo Item**:

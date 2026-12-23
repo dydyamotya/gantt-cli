@@ -46,6 +46,7 @@ Press `?` in the application to see the full help screen.
 | `s` | Add subtask |
 | `D` | Delete task |
 | `Enter` | Edit selected field |
+| `o` | Open Task Modal to edit all task fields |
 | `> / <` | Indent/unindent task |
 | `M` | Toggle details view |
 | `K/J` | Move task up/down |

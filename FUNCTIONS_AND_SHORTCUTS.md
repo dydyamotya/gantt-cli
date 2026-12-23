@@ -41,6 +41,7 @@ project name field does nothing further (it's the top).
 | `s` | Add a subtask under the selected task, defaulting its start date to the parent's |
 | `D` | Delete the selected task |
 | `Enter` | Edit the selected field of the selected task |
+| `o` | Open the Task Modal for the selected task (only when the task table is focused) |
 | `>` | Indent the task — makes it a child of the task directly above it |
 | `<` | Unindent the task — promotes it to its parent's level |
 | `Shift+K` | Move the task (and its whole subtree) up, skipping over its parent's boundary |
@@ -57,6 +58,32 @@ While editing a field:
 Task dates are otherwise computed automatically: a task with dependencies starts the
 day after its last dependency finishes; a parent task's start/end always expands to
 cover the earliest/latest of its children.
+
+### Task Modal
+
+`o` opens a centered modal for editing all fields of the selected task in one place.
+While open it captures all keyboard input: background navigation, global shortcuts
+(`Ctrl+s`, undo/redo, `?`, `\`, `Tab`, etc.), and `+` are suppressed. It shows every
+field regardless of column visibility, in this order: Outline ID (read-only), Name,
+Assigned To, Manual Start Date, Scheduled Start (read-only), End Date, Scheduled End
+(read-only), Duration, Progress, Dependencies, and Parent (read-only). A blank Manual
+Start Date displays as `(auto)`.
+
+| Key | Interaction |
+|---|---|
+| `o` | Open the Task Modal when the task table is focused and a task is selected |
+| `j`/`k`, `↓`/`↑` | Move between editable fields (stops at the first/last; read-only rows are skipped) |
+| `Enter` | Edit the selected field, then `Enter` again to commit |
+| `Esc` | Cancel the current field edit; otherwise close the modal |
+| `q` | Close the modal (does not quit the app) |
+| `Ctrl+w` | Delete the previous word while editing |
+
+Editing uses the same field semantics and validation messages as the task table.
+Invalid input keeps the field in editing mode so it can be corrected; an unchanged
+commit does nothing. Each changed field commits immediately, recalculates the
+schedule, marks the app dirty, and gets its own undo snapshot. Closing the modal
+returns to the task table with the same task selected and syncs the modal's selected
+field back to the table when that column is visible.
 
 ## 3. Gantt / Timeline View
 
