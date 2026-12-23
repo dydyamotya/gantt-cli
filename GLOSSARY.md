@@ -59,6 +59,10 @@ _Avoid_: Task, note
 A smaller checklist entry nested under a todo item. Todo subtasks are not Project Tasks and have no dates, progress, or dependencies.
 _Avoid_: Task, child task
 
+**Todo Modal**:
+The modal view of the global todo list that takes exclusive input while open. Closing it returns to the previously focused area of the workspace.
+_Avoid_: Todo panel, todo popup
+
 **Linked Task**:
 A Task whose name exactly matches a Todo Item, causing the two to be visually associated and navigated together. Linkage is by name, not by identity.
 _Avoid_: Assigned task, matched task

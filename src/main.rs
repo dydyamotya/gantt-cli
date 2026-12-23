@@ -294,13 +294,13 @@ struct HistoryState {
 
 // --- APPLICATION STATE ---
 
-#[derive(PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum InputMode {
     Normal,
     Editing,
 }
 
-#[derive(PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum TaskField {
     Name,
     AssignedTo,
@@ -311,18 +311,17 @@ enum TaskField {
     Dependencies,
 }
 
-#[derive(PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum ProjectField {
     Name,
     StartDate,
     EndDate,
 }
 
-#[derive(PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum FocusArea {
     Project(ProjectField),
     Tasks,
-    TodoList,
     NtfyTopic,
 }
 
@@ -352,6 +351,7 @@ struct App {
     config_path: PathBuf,
     current_file_path: PathBuf,
     todo_list_open: bool,
+    todo_modal_return_focus: Option<FocusArea>,
     highlight_mode: HighlightMode,
     is_dirty: bool,
     quit_pending: bool,
@@ -612,6 +612,7 @@ impl App {
             config_path,
             current_file_path: data_path,
             todo_list_open: false,
+            todo_modal_return_focus: None,
             highlight_mode: HighlightMode::Today,
             is_dirty: false,
             quit_pending: false,
@@ -1139,17 +1140,26 @@ impl App {
     }
 
     fn toggle_todo_list(&mut self) {
-        self.todo_list_open = !self.todo_list_open;
         if self.todo_list_open {
-            self.focus_area = FocusArea::TodoList;
+            self.close_todo_modal();
+        } else {
+            self.todo_modal_return_focus = Some(self.focus_area);
+            self.todo_list_open = true;
             if self.todo_list_state.selected().is_none() && !self.all_projects.todo_list.is_empty() {
                 self.todo_list_state.select(Some(0));
             }
             self.sync_project_with_todo_selection();
-        } else {
-            self.focus_area = FocusArea::Tasks;
-            self.todo_subtask_index = None;
         }
+    }
+
+    fn close_todo_modal(&mut self) {
+        self.todo_list_open = false;
+        self.focus_area = self.todo_modal_return_focus.take().unwrap_or(FocusArea::Tasks);
+        self.todo_subtask_index = None;
+        self.editing_todo_name = false;
+        self.editing_subtask = false;
+        self.input_mode = InputMode::Normal;
+        self.input_buffer.clear();
     }
 
     fn add_selected_task_to_todo(&mut self) {
@@ -1827,9 +1837,9 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
         return;
     }
 
-    // Esc closes the todo list popup
-    if app.todo_list_open && key.code == KeyCode::Esc {
-        app.toggle_todo_list();
+    // The todo modal captures all keyboard input while open
+    if app.todo_list_open {
+        handle_todo_modal_normal(app, key);
         return;
     }
 
@@ -1890,84 +1900,15 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
         KeyCode::Char('\\') => app.column_config_open = true,
         KeyCode::Char('g') => go_to_top(app),
         KeyCode::Char('G') => go_to_bottom(app),
-        KeyCode::Char('K') => {
-            if app.focus_area == FocusArea::TodoList {
-                app.move_todo_item_up();
-            } else {
-                app.move_task_up();
-            }
-        }
-        KeyCode::Char('J') => {
-            if app.focus_area == FocusArea::TodoList {
-                app.move_todo_item_down();
-            } else {
-                app.move_task_down();
-            }
-        }
+        KeyCode::Char('K') => app.move_task_up(),
+        KeyCode::Char('J') => app.move_task_down(),
         KeyCode::Char('j') | KeyCode::Down => navigate_down(app),
         KeyCode::Char('k') | KeyCode::Up => navigate_up(app),
-        KeyCode::Char('h') | KeyCode::Left => {
-            if app.focus_area == FocusArea::TodoList {
-                app.todo_subtask_index = None;
-            } else {
-                select_previous_field(app);
-            }
-        },
-        KeyCode::Char('l') | KeyCode::Right => {
-            if app.focus_area == FocusArea::TodoList {
-                if app.todo_subtask_index.is_none() {
-                    if let Some(idx) = app.todo_list_state.selected() {
-                        if app.all_projects.todo_list.get(idx).map(|t| !t.subtasks.is_empty()).unwrap_or(false) {
-                            app.todo_subtask_index = Some(0);
-                        }
-                    }
-                }
-            } else {
-                select_next_field(app);
-            }
-        },
+        KeyCode::Char('h') | KeyCode::Left => select_previous_field(app),
+        KeyCode::Char('l') | KeyCode::Right => select_next_field(app),
         KeyCode::Char('a') => {
-            if app.focus_area == FocusArea::TodoList {
-                if let Some(sub_i) = app.todo_subtask_index {
-                    // Add subtask after current
-                    if let Some(todo_i) = app.todo_list_state.selected() {
-                        app.save_state_for_undo();
-                        let insert_pos = sub_i + 1;
-                        app.all_projects.todo_list[todo_i].subtasks.insert(insert_pos, SubTask { text: String::new(), completed: false });
-                        app.todo_subtask_index = Some(insert_pos);
-                        app.editing_subtask = true;
-                        app.input_mode = InputMode::Editing;
-                        app.input_buffer.clear();
-                        app.is_dirty = true;
-                    }
-                } else {
-                    app.save_state_for_undo();
-                    app.all_projects.todo_list.push(TodoItem { text: String::new(), completed: false, subtasks: vec![] });
-                    let new_idx = app.all_projects.todo_list.len() - 1;
-                    app.todo_list_state.select(Some(new_idx));
-                    app.editing_todo_name = true;
-                    app.input_mode = InputMode::Editing;
-                    app.input_buffer.clear();
-                    app.is_dirty = true;
-                }
-            } else {
-                app.add_new_sibling_task();
-                load_buffer_for_editing(app);
-            }
-        },
-        KeyCode::Char('i') => {
-            if app.focus_area == FocusArea::TodoList {
-                if let Some(todo_i) = app.todo_list_state.selected() {
-                    app.save_state_for_undo();
-                    app.all_projects.todo_list[todo_i].subtasks.push(SubTask { text: String::new(), completed: false });
-                    let sub_i = app.all_projects.todo_list[todo_i].subtasks.len() - 1;
-                    app.todo_subtask_index = Some(sub_i);
-                    app.editing_subtask = true;
-                    app.input_mode = InputMode::Editing;
-                    app.input_buffer.clear();
-                    app.is_dirty = true;
-                }
-            }
+            app.add_new_sibling_task();
+            load_buffer_for_editing(app);
         },
         KeyCode::Char('>') => app.indent_task(),
         KeyCode::Char('<') => app.unindent_task(),
@@ -1980,17 +1921,7 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                     }
                 }
                 FocusArea::Tasks => {
-                    if app.todo_list_open {
-                        app.focus_area = FocusArea::TodoList;
-                        if app.todo_list_state.selected().is_none() && !app.all_projects.todo_list.is_empty() {
-                            app.todo_list_state.select(Some(0));
-                        }
-                    } else {
-                        app.focus_area = FocusArea::Project(ProjectField::Name);
-                    }
-                }
-                FocusArea::TodoList => {
-                    app.focus_area = FocusArea::NtfyTopic;
+                    app.focus_area = FocusArea::Project(ProjectField::Name);
                 }
                 FocusArea::NtfyTopic => {
                     app.focus_area = FocusArea::Project(ProjectField::Name);
@@ -2005,17 +1936,10 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 FocusArea::Tasks => {
                     app.focus_area = FocusArea::Project(ProjectField::Name);
                 }
-                FocusArea::TodoList => {
+                FocusArea::NtfyTopic => {
                     app.focus_area = FocusArea::Tasks;
                     if app.table_state.selected().is_none() && !app.get_current_project().tasks.is_empty() {
                         app.table_state.select(Some(0));
-                    }
-                }
-                FocusArea::NtfyTopic => {
-                    if app.todo_list_open {
-                        app.focus_area = FocusArea::TodoList;
-                    } else {
-                        app.focus_area = FocusArea::Tasks;
                     }
                 }
             }
@@ -2071,36 +1995,9 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('T') => app.toggle_todo_list(),
         KeyCode::Char('+') => app.add_selected_task_to_todo(),
-        KeyCode::Char('-') => {
-            if app.focus_area == FocusArea::TodoList {
-                if let Some(sub_i) = app.todo_subtask_index {
-                    if let Some(todo_i) = app.todo_list_state.selected() {
-                        app.save_state_for_undo();
-                        let item = &mut app.all_projects.todo_list[todo_i];
-                        if sub_i < item.subtasks.len() {
-                            item.subtasks.remove(sub_i);
-                            if item.subtasks.is_empty() {
-                                app.todo_subtask_index = None;
-                            } else {
-                                app.todo_subtask_index = Some(sub_i.min(item.subtasks.len() - 1));
-                            }
-                            app.is_dirty = true;
-                        }
-                    }
-                } else {
-                    app.remove_selected_todo_item();
-                }
-            }
-        }
         KeyCode::Char('N') => app.next_project(),
         KeyCode::Char('P') => app.previous_project(),
-        KeyCode::Char('C') => {
-            if app.focus_area == FocusArea::TodoList {
-                app.clear_completed_todo_items();
-            } else {
-                app.add_new_project();
-            }
-        },
+        KeyCode::Char('C') => app.add_new_project(),
         KeyCode::Char('O') => {
             app.highlight_mode = match app.highlight_mode {
                 HighlightMode::Today => HighlightMode::Urgent,
@@ -2146,73 +2043,155 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                         }
                     }
                 }
-                FocusArea::TodoList => {
-                    if let Some(sub_i) = app.todo_subtask_index {
-                        if let Some(todo_i) = app.todo_list_state.selected() {
-                            if app.all_projects.todo_list.get(todo_i).map(|t| sub_i < t.subtasks.len()).unwrap_or(false) {
-                                app.editing_subtask = true;
-                                app.input_mode = InputMode::Editing;
-                                load_buffer_for_editing(app);
-                            }
-                        }
-                    } else if app.todo_list_state.selected().is_some() {
-                        app.editing_todo_name = true;
-                        app.editing_subtask = false;
-                        app.input_mode = InputMode::Editing;
-                        load_buffer_for_editing(app);
-                    }
-                }
                 FocusArea::NtfyTopic => {
                     app.input_mode = InputMode::Editing;
                     load_buffer_for_editing(app);
                 }
             }
         }
-        KeyCode::Char(' ') => {
-            if app.focus_area == FocusArea::TodoList {
-                if let Some(sub_i) = app.todo_subtask_index {
-                    // Toggle the selected subtask
-                    if let Some(idx) = app.todo_list_state.selected() {
-                        let can_toggle = app.all_projects.todo_list.get(idx).map(|t| sub_i < t.subtasks.len()).unwrap_or(false);
-                        if can_toggle {
-                            app.save_state_for_undo();
-                            app.all_projects.todo_list[idx].subtasks[sub_i].completed = !app.all_projects.todo_list[idx].subtasks[sub_i].completed;
-                            app.is_dirty = true;
-                        }
+        _ => {}
+    }
+}
+
+fn handle_todo_modal_normal(app: &mut App, key: KeyEvent) {
+    if key.modifiers == KeyModifiers::CONTROL {
+        if key.code == KeyCode::Char('f') {
+            app.push_todo_to_phone();
+        }
+        return;
+    }
+
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('T') | KeyCode::Char('q') => app.close_todo_modal(),
+        KeyCode::Char('K') => app.move_todo_item_up(),
+        KeyCode::Char('J') => app.move_todo_item_down(),
+        KeyCode::Char('j') | KeyCode::Down => navigate_todo_down(app),
+        KeyCode::Char('k') | KeyCode::Up => navigate_todo_up(app),
+        KeyCode::Char('h') | KeyCode::Left => app.todo_subtask_index = None,
+        KeyCode::Char('l') | KeyCode::Right => {
+            if app.todo_subtask_index.is_none() {
+                if let Some(idx) = app.todo_list_state.selected() {
+                    if app.all_projects.todo_list.get(idx).map(|t| !t.subtasks.is_empty()).unwrap_or(false) {
+                        app.todo_subtask_index = Some(0);
                     }
-                } else if let Some(idx) = app.todo_list_state.selected() {
+                }
+            }
+        }
+        KeyCode::Char('a') => {
+            if let Some(sub_i) = app.todo_subtask_index {
+                // Add subtask after current
+                if let Some(todo_i) = app.todo_list_state.selected() {
                     app.save_state_for_undo();
-                    let mut was_just_finished = false;
-                    let mut todo_text = String::new();
-                    if let Some(item) = app.all_projects.todo_list.get_mut(idx) {
-                        item.completed = !item.completed;
-                        was_just_finished = item.completed;
-                        todo_text = item.text.clone();
+                    let insert_pos = sub_i + 1;
+                    app.all_projects.todo_list[todo_i].subtasks.insert(insert_pos, SubTask { text: String::new(), completed: false });
+                    app.todo_subtask_index = Some(insert_pos);
+                    app.editing_subtask = true;
+                    app.input_mode = InputMode::Editing;
+                    app.input_buffer.clear();
+                    app.is_dirty = true;
+                }
+            } else {
+                app.save_state_for_undo();
+                app.all_projects.todo_list.push(TodoItem { text: String::new(), completed: false, subtasks: vec![] });
+                let new_idx = app.all_projects.todo_list.len() - 1;
+                app.todo_list_state.select(Some(new_idx));
+                app.editing_todo_name = true;
+                app.input_mode = InputMode::Editing;
+                app.input_buffer.clear();
+                app.is_dirty = true;
+            }
+        }
+        KeyCode::Char('i') => {
+            if let Some(todo_i) = app.todo_list_state.selected() {
+                app.save_state_for_undo();
+                app.all_projects.todo_list[todo_i].subtasks.push(SubTask { text: String::new(), completed: false });
+                let sub_i = app.all_projects.todo_list[todo_i].subtasks.len() - 1;
+                app.todo_subtask_index = Some(sub_i);
+                app.editing_subtask = true;
+                app.input_mode = InputMode::Editing;
+                app.input_buffer.clear();
+                app.is_dirty = true;
+            }
+        }
+        KeyCode::Char('-') => {
+            if let Some(sub_i) = app.todo_subtask_index {
+                if let Some(todo_i) = app.todo_list_state.selected() {
+                    app.save_state_for_undo();
+                    let item = &mut app.all_projects.todo_list[todo_i];
+                    if sub_i < item.subtasks.len() {
+                        item.subtasks.remove(sub_i);
+                        if item.subtasks.is_empty() {
+                            app.todo_subtask_index = None;
+                        } else {
+                            app.todo_subtask_index = Some(sub_i.min(item.subtasks.len() - 1));
+                        }
                         app.is_dirty = true;
                     }
-                    if was_just_finished {
-                        let mut target = None;
-                        if let Some(t_idx) = app.get_current_project().tasks.iter().position(|t| t.name == todo_text) {
-                            target = Some((app.current_project_index, t_idx));
-                        } else {
-                            for (p_idx, proj) in app.all_projects.projects.iter().enumerate() {
-                                if let Some(t_idx) = proj.tasks.iter().position(|t| t.name == todo_text) {
-                                    target = Some((p_idx, t_idx));
-                                    break;
-                                }
+                }
+            } else {
+                app.remove_selected_todo_item();
+            }
+        }
+        KeyCode::Char('C') => app.clear_completed_todo_items(),
+        KeyCode::Enter => {
+            if let Some(sub_i) = app.todo_subtask_index {
+                if let Some(todo_i) = app.todo_list_state.selected() {
+                    if app.all_projects.todo_list.get(todo_i).map(|t| sub_i < t.subtasks.len()).unwrap_or(false) {
+                        app.editing_subtask = true;
+                        app.input_mode = InputMode::Editing;
+                        load_buffer_for_editing(app);
+                    }
+                }
+            } else if app.todo_list_state.selected().is_some() {
+                app.editing_todo_name = true;
+                app.editing_subtask = false;
+                app.input_mode = InputMode::Editing;
+                load_buffer_for_editing(app);
+            }
+        }
+        KeyCode::Char(' ') => {
+            if let Some(sub_i) = app.todo_subtask_index {
+                // Toggle the selected subtask
+                if let Some(idx) = app.todo_list_state.selected() {
+                    let can_toggle = app.all_projects.todo_list.get(idx).map(|t| sub_i < t.subtasks.len()).unwrap_or(false);
+                    if can_toggle {
+                        app.save_state_for_undo();
+                        app.all_projects.todo_list[idx].subtasks[sub_i].completed = !app.all_projects.todo_list[idx].subtasks[sub_i].completed;
+                        app.is_dirty = true;
+                    }
+                }
+            } else if let Some(idx) = app.todo_list_state.selected() {
+                app.save_state_for_undo();
+                let mut was_just_finished = false;
+                let mut todo_text = String::new();
+                if let Some(item) = app.all_projects.todo_list.get_mut(idx) {
+                    item.completed = !item.completed;
+                    was_just_finished = item.completed;
+                    todo_text = item.text.clone();
+                    app.is_dirty = true;
+                }
+                if was_just_finished {
+                    let mut target = None;
+                    if app.get_current_project().tasks.iter().position(|t| t.name == todo_text).is_some() {
+                        target = Some(app.current_project_index);
+                    } else {
+                        for (p_idx, proj) in app.all_projects.projects.iter().enumerate() {
+                            if proj.tasks.iter().any(|t| t.name == todo_text) {
+                                target = Some(p_idx);
+                                break;
                             }
                         }
+                    }
 
-                        if let Some((_p_idx, _t_idx)) = target {
-                            app.sync_project_with_todo_selection();
-                            app.todo_list_open = false;
-                            app.focus_area = FocusArea::Tasks;
-                            app.selected_task_field = TaskField::Progress;
-                            app.input_mode = InputMode::Editing;
-                            load_buffer_for_editing(app);
-                        } else {
-                            app.status_message = format!("'{}' marked done.", todo_text);
-                        }
+                    if target.is_some() {
+                        app.sync_project_with_todo_selection();
+                        app.close_todo_modal();
+                        app.focus_area = FocusArea::Tasks;
+                        app.selected_task_field = TaskField::Progress;
+                        app.input_mode = InputMode::Editing;
+                        load_buffer_for_editing(app);
+                    } else {
+                        app.status_message = format!("'{}' marked done.", todo_text);
                     }
                 }
             }
@@ -2302,25 +2281,8 @@ fn navigate_up(app: &mut App) {
                 }
             }
         }
-        FocusArea::TodoList => {
-            if let Some(sub_i) = app.todo_subtask_index {
-                if sub_i > 0 {
-                    app.todo_subtask_index = Some(sub_i - 1);
-                } else {
-                    app.todo_subtask_index = None;
-                }
-            } else if let Some(selected) = app.todo_list_state.selected() {
-                if selected > 0 {
-                    app.todo_list_state.select(Some(selected - 1));
-                    app.sync_project_with_todo_selection();
-                }
-            }
-        }
         FocusArea::NtfyTopic => {
-            if app.todo_list_open && !app.all_projects.todo_list.is_empty() {
-                app.focus_area = FocusArea::TodoList;
-                app.todo_list_state.select(Some(app.all_projects.todo_list.len() - 1));
-            } else if !app.get_current_project().tasks.is_empty() {
+            if !app.get_current_project().tasks.is_empty() {
                 app.focus_area = FocusArea::Tasks;
                 app.table_state.select(Some(app.get_current_project().tasks.len() - 1));
             } else {
@@ -2347,28 +2309,44 @@ fn navigate_down(app: &mut App) {
                 }
             }
         }
-        FocusArea::TodoList => {
-            if let Some(sub_i) = app.todo_subtask_index {
-                if let Some(todo_i) = app.todo_list_state.selected() {
-                    let sub_len = app.all_projects.todo_list.get(todo_i).map(|t| t.subtasks.len()).unwrap_or(0);
-                    if sub_i + 1 < sub_len {
-                        app.todo_subtask_index = Some(sub_i + 1);
-                    } else {
-                        app.todo_subtask_index = None;
-                        if todo_i + 1 < app.all_projects.todo_list.len() {
-                            app.todo_list_state.select(Some(todo_i + 1));
-                            app.sync_project_with_todo_selection();
-                        }
-                    }
-                }
-            } else if let Some(selected) = app.todo_list_state.selected() {
-                if selected < app.all_projects.todo_list.len() - 1 {
-                    app.todo_list_state.select(Some(selected + 1));
+        FocusArea::NtfyTopic => {}
+    }
+}
+
+fn navigate_todo_up(app: &mut App) {
+    if let Some(sub_i) = app.todo_subtask_index {
+        if sub_i > 0 {
+            app.todo_subtask_index = Some(sub_i - 1);
+        } else {
+            app.todo_subtask_index = None;
+        }
+    } else if let Some(selected) = app.todo_list_state.selected() {
+        if selected > 0 {
+            app.todo_list_state.select(Some(selected - 1));
+            app.sync_project_with_todo_selection();
+        }
+    }
+}
+
+fn navigate_todo_down(app: &mut App) {
+    if let Some(sub_i) = app.todo_subtask_index {
+        if let Some(todo_i) = app.todo_list_state.selected() {
+            let sub_len = app.all_projects.todo_list.get(todo_i).map(|t| t.subtasks.len()).unwrap_or(0);
+            if sub_i + 1 < sub_len {
+                app.todo_subtask_index = Some(sub_i + 1);
+            } else {
+                app.todo_subtask_index = None;
+                if todo_i + 1 < app.all_projects.todo_list.len() {
+                    app.todo_list_state.select(Some(todo_i + 1));
                     app.sync_project_with_todo_selection();
                 }
             }
         }
-        FocusArea::NtfyTopic => {}
+    } else if let Some(selected) = app.todo_list_state.selected() {
+        if selected < app.all_projects.todo_list.len() - 1 {
+            app.todo_list_state.select(Some(selected + 1));
+            app.sync_project_with_todo_selection();
+        }
     }
 }
 
@@ -2433,6 +2411,21 @@ fn go_to_bottom(app: &mut App) {
 
 fn load_buffer_for_editing(app: &mut App) {
     let date_format = app.config.date_format.clone();
+    if app.todo_list_open && (app.editing_todo_name || app.editing_subtask) {
+        if let Some(idx) = app.todo_list_state.selected() {
+            if idx < app.all_projects.todo_list.len() {
+                if app.editing_todo_name {
+                    app.input_buffer = app.all_projects.todo_list[idx].text.clone();
+                } else if app.editing_subtask {
+                    if let Some(sub_i) = app.todo_subtask_index {
+                        app.input_buffer = app.all_projects.todo_list[idx].subtasks
+                            .get(sub_i).map(|s| s.text.clone()).unwrap_or_default();
+                    }
+                }
+            }
+        }
+        return;
+    }
     let current_project = app.get_current_project();
     match app.focus_area {
         FocusArea::Project(ProjectField::Name) => app.input_buffer = current_project.project_name.clone(),
@@ -2458,20 +2451,6 @@ fn load_buffer_for_editing(app: &mut App) {
                 };
             }
         }
-        FocusArea::TodoList => {
-            if let Some(idx) = app.todo_list_state.selected() {
-                if idx < app.all_projects.todo_list.len() {
-                    if app.editing_todo_name {
-                        app.input_buffer = app.all_projects.todo_list[idx].text.clone();
-                    } else if app.editing_subtask {
-                        if let Some(sub_i) = app.todo_subtask_index {
-                            app.input_buffer = app.all_projects.todo_list[idx].subtasks
-                                .get(sub_i).map(|s| s.text.clone()).unwrap_or_default();
-                        }
-                    }
-                }
-            }
-        }
         FocusArea::NtfyTopic => {
             app.input_buffer = app.config.ntfy_topic.clone().unwrap_or_default();
         }
@@ -2485,6 +2464,44 @@ fn save_buffer_to_task(app: &mut App) {
     let selected_table_index = app.table_state.selected(); // Get selected_index before mutable borrow
     let date_format = app.config.date_format.clone();
     let invalid_date_message = format!("Invalid date. Expected format {} or 'today'.", date_format);
+
+    if app.todo_list_open && (app.editing_todo_name || app.editing_subtask) {
+        if let Some(idx) = app.todo_list_state.selected() {
+            if idx < app.all_projects.todo_list.len() {
+                if app.editing_todo_name {
+                    if input_buffer_owned.trim().is_empty() {
+                        app.all_projects.todo_list.remove(idx);
+                        if app.all_projects.todo_list.is_empty() {
+                            app.todo_list_state.select(None);
+                        } else {
+                            app.todo_list_state.select(Some(idx.saturating_sub(1)));
+                        }
+                    } else {
+                        app.all_projects.todo_list[idx].text = input_buffer_owned;
+                    }
+                    app.editing_todo_name = false;
+                } else if app.editing_subtask {
+                    if let Some(sub_i) = app.todo_subtask_index {
+                        if sub_i < app.all_projects.todo_list[idx].subtasks.len() {
+                            if input_buffer_owned.trim().is_empty() {
+                                app.all_projects.todo_list[idx].subtasks.remove(sub_i);
+                                if app.all_projects.todo_list[idx].subtasks.is_empty() {
+                                    app.todo_subtask_index = None;
+                                } else {
+                                    app.todo_subtask_index = Some(sub_i.min(app.all_projects.todo_list[idx].subtasks.len() - 1));
+                                }
+                            } else {
+                                app.all_projects.todo_list[idx].subtasks[sub_i].text = input_buffer_owned;
+                            }
+                        }
+                    }
+                    app.editing_subtask = false;
+                }
+                app.is_dirty = true;
+            }
+        }
+        return;
+    }
 
     match focus_area {
         FocusArea::Project(field) => {
@@ -2597,42 +2614,6 @@ fn save_buffer_to_task(app: &mut App) {
                 }
             }
         }
-        FocusArea::TodoList => {
-            if let Some(idx) = app.todo_list_state.selected() {
-                if idx < app.all_projects.todo_list.len() {
-                    if app.editing_todo_name {
-                        if input_buffer_owned.trim().is_empty() {
-                            app.all_projects.todo_list.remove(idx);
-                            if app.all_projects.todo_list.is_empty() {
-                                app.todo_list_state.select(None);
-                            } else {
-                                app.todo_list_state.select(Some(idx.saturating_sub(1)));
-                            }
-                        } else {
-                            app.all_projects.todo_list[idx].text = input_buffer_owned;
-                        }
-                        app.editing_todo_name = false;
-                    } else if app.editing_subtask {
-                        if let Some(sub_i) = app.todo_subtask_index {
-                            if sub_i < app.all_projects.todo_list[idx].subtasks.len() {
-                                if input_buffer_owned.trim().is_empty() {
-                                    app.all_projects.todo_list[idx].subtasks.remove(sub_i);
-                                    if app.all_projects.todo_list[idx].subtasks.is_empty() {
-                                        app.todo_subtask_index = None;
-                                    } else {
-                                        app.todo_subtask_index = Some(sub_i.min(app.all_projects.todo_list[idx].subtasks.len() - 1));
-                                    }
-                                } else {
-                                    app.all_projects.todo_list[idx].subtasks[sub_i].text = input_buffer_owned;
-                                }
-                            }
-                        }
-                        app.editing_subtask = false;
-                    }
-                    app.is_dirty = true;
-                }
-            }
-        }
         FocusArea::NtfyTopic => {
             app.config.ntfy_topic = Some(input_buffer_owned);
             app.is_dirty = true;
@@ -2725,6 +2706,7 @@ fn ui(frame: &mut Frame, app: &mut App) {
     render_footer(frame, footer_area, app);
 
     if let InputMode::Editing = app.input_mode {
+        if !app.todo_list_open {
         match app.focus_area {
             FocusArea::Project(field) => {
                 let y_offset = match field {
@@ -2815,7 +2797,6 @@ fn ui(frame: &mut Frame, app: &mut App) {
                     frame.set_cursor_position((cursor_x, cursor_y));
                 }
             }
-            FocusArea::TodoList => {}
             FocusArea::NtfyTopic => {
                 let row = Layout::default()
                     .direction(Direction::Horizontal)
@@ -2825,6 +2806,7 @@ fn ui(frame: &mut Frame, app: &mut App) {
                 let cursor_x = topic_area.x + "ntfy channel name: > ".len() as u16 + UnicodeWidthStr::width(app.input_buffer.as_str()) as u16;
                 frame.set_cursor_position((cursor_x, topic_area.y));
             }
+        }
         }
     }
 
@@ -2851,7 +2833,7 @@ fn render_todo_list(frame: &mut Frame, app: &mut App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title("Todo List (a/i: Add subtask, l/r: Enter subtasks, Space: Toggle, Enter: Edit, -: Remove)")
+        .title("Todo List (a/i: Add subtask, l/r: Subtasks, Space: Toggle, Enter: Edit, -: Remove, T/Esc/q: Close)")
         .border_style(Style::default().fg(palette.warm_accent));
 
     let top_three_finished = app.all_projects.todo_list.iter()
@@ -2875,7 +2857,7 @@ fn render_todo_list(frame: &mut Frame, app: &mut App) {
             };
 
             let is_selected_item = selected_todo == Some(i);
-            let is_editing = app.focus_area == FocusArea::TodoList
+            let is_editing = app.todo_list_open
                              && app.input_mode == InputMode::Editing
                              && is_selected_item;
             let is_editing_name = is_editing && app.editing_todo_name;
@@ -2942,15 +2924,16 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
         ])
         .split(inner_area);
 
-    let name_style = if app.focus_area == FocusArea::Project(ProjectField::Name) { Style::default().bg(palette.focus_bg) } else { Style::default() };
-    let start_date_style = if app.focus_area == FocusArea::Project(ProjectField::StartDate) { Style::default().bg(palette.focus_bg) } else { Style::default() };
-    let end_date_style = if app.focus_area == FocusArea::Project(ProjectField::EndDate) { Style::default().bg(palette.focus_bg) } else { Style::default() };
+    let background_active = !app.todo_list_open;
+    let name_style = if background_active && app.focus_area == FocusArea::Project(ProjectField::Name) { Style::default().bg(palette.focus_bg) } else { Style::default() };
+    let start_date_style = if background_active && app.focus_area == FocusArea::Project(ProjectField::StartDate) { Style::default().bg(palette.focus_bg) } else { Style::default() };
+    let end_date_style = if background_active && app.focus_area == FocusArea::Project(ProjectField::EndDate) { Style::default().bg(palette.focus_bg) } else { Style::default() };
 
     let date_format = app.config.date_format.clone();
-    let name_text = if app.focus_area == FocusArea::Project(ProjectField::Name) && app.input_mode == InputMode::Editing { &app.input_buffer } else { &current_project.project_name };
-    let start_date_text = if app.focus_area == FocusArea::Project(ProjectField::StartDate) && app.input_mode == InputMode::Editing { app.input_buffer.clone() } else { format_date_input(current_project.project_start_date, &date_format) };
+    let name_text = if background_active && app.focus_area == FocusArea::Project(ProjectField::Name) && app.input_mode == InputMode::Editing { &app.input_buffer } else { &current_project.project_name };
+    let start_date_text = if background_active && app.focus_area == FocusArea::Project(ProjectField::StartDate) && app.input_mode == InputMode::Editing { app.input_buffer.clone() } else { format_date_input(current_project.project_start_date, &date_format) };
 
-    let end_date_text = if app.focus_area == FocusArea::Project(ProjectField::EndDate) && app.input_mode == InputMode::Editing {
+    let end_date_text = if background_active && app.focus_area == FocusArea::Project(ProjectField::EndDate) && app.input_mode == InputMode::Editing {
         app.input_buffer.clone()
     } else {
         current_project.project_end_date.map_or_else(|| "-".to_string(), |d| format_date_input(d, &date_format))
@@ -2996,7 +2979,7 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
     let rows = current_project.tasks.iter().enumerate().map(|(i, task)| {
         let is_selected_row = app.table_state.selected() == Some(i);
         
-        let is_selected_in_todo = if app.focus_area == FocusArea::TodoList {
+        let is_selected_in_todo = if app.todo_list_open {
             if let Some(todo_idx) = app.todo_list_state.selected() {
                 if let Some(item) = app.all_projects.todo_list.get(todo_idx) {
                     item.text == task.name
@@ -3088,7 +3071,7 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
         ];
 
         let mut other_cells: Vec<Cell> = cells_data.iter().map(|(field, data)| {
-            let is_active_cell = is_selected_row && app.focus_area == FocusArea::Tasks && app.selected_task_field == *field;
+            let is_active_cell = !app.todo_list_open && is_selected_row && app.focus_area == FocusArea::Tasks && app.selected_task_field == *field;
             let style = if is_active_cell {
                 match app.input_mode {
                     InputMode::Editing => Style::default().fg(palette.edit_cell_fg).bg(palette.edit_cell_bg),
@@ -3213,7 +3196,7 @@ fn render_gantt_chart(frame: &mut Frame, area: Rect, app: &mut App) {
 
     for (i, task) in current_project.tasks.iter().enumerate() {
         let is_parent = parent_ids.contains(&task.id);
-        let is_selected = app.focus_area == FocusArea::Tasks && app.table_state.selected() == Some(i);
+        let is_selected = !app.todo_list_open && app.focus_area == FocusArea::Tasks && app.table_state.selected() == Some(i);
 
         let is_today_task = task.start_date.map_or(false, |start| {
             task.end_date.map_or(false, |end| app.today >= start && app.today <= end)
@@ -3329,12 +3312,12 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
         InputMode::Editing => "Editing... (Enter) save | (Esc) cancel | (Ctrl-w) del word",
     };
 
-    let topic_display = if app.focus_area == FocusArea::NtfyTopic && app.input_mode == InputMode::Editing {
+    let topic_display = if !app.todo_list_open && app.focus_area == FocusArea::NtfyTopic && app.input_mode == InputMode::Editing {
         format!("ntfy channel name: > {}", app.input_buffer)
     } else {
         format!("ntfy channel name: {}", app.config.ntfy_topic.as_ref().unwrap_or(&"none".into()))
     };
-    let topic_style = if app.focus_area == FocusArea::NtfyTopic {
+    let topic_style = if !app.todo_list_open && app.focus_area == FocusArea::NtfyTopic {
         Style::default().bg(palette.focus_bg).fg(palette.on_focus_fg)
     } else {
         Style::default()
@@ -3431,12 +3414,14 @@ fn render_help_screen(frame: &mut Frame, app: &App) {
         Line::from("  K/J              Move task up/down"),
         Line::from(""),
         Line::from(Span::styled("TODO LIST", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
-        Line::from("  T                Toggle todo list panel"),
+        Line::from("  T / Esc / q      Open/close todo modal (q closes modal, not app)"),
         Line::from("  a                Add todo item (or subtask, inside one)"),
         Line::from("  i                Add subtask to selected item"),
-        Line::from("  + / -            Add/remove task from todo"),
+        Line::from("  +                Add selected task to todo (outside modal)"),
+        Line::from("  -                Remove todo item or subtask (inside modal)"),
         Line::from("  Space            Toggle todo complete"),
         Line::from("  Shift+C          Clear completed todos"),
+        Line::from("  Ctrl+f           Push todo to phone (ntfy)"),
         Line::from(""),
         Line::from(Span::styled("CALENDAR", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
         Line::from("  H/L              Move calendar left/right"),
@@ -3457,7 +3442,6 @@ fn render_help_screen(frame: &mut Frame, app: &App) {
         Line::from("  \\                Column visibility config"),
         Line::from("  Ctrl+s           Save all projects"),
         Line::from("  u / Ctrl+r       Undo / Redo"),
-        Line::from("  Ctrl+f           Push todo to phone (ntfy)"),
         Line::from("  q                Quit"),
         Line::from(""),
         Line::from(Span::styled("  Press ? or Esc to close", Style::default().fg(palette.cool_accent))),

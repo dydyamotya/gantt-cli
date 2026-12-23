@@ -15,15 +15,15 @@ current even where the README has drifted.
 
 ## 1. Navigation & Focus
 
-The UI has four focus areas you cycle through: **Project fields → Task table → Todo
-list (if open) → Ntfy topic field**.
+The UI has three focus areas you cycle through: **Project fields → Task table → Ntfy
+topic field**. The Todo Modal sits outside this cycle and is opened with `T`.
 
 | Key | Interaction |
 |---|---|
 | `j` / `↓` | Move selection down |
 | `k` / `↑` | Move selection up |
-| `h` / `←` | Move to previous field (task table columns), or collapse out of a todo subtask |
-| `l` / `→` | Move to next field, or drill into a todo item's subtasks |
+| `h` / `←` | Move to previous field (task table columns), or collapse out of a todo subtask in the Todo Modal |
+| `l` / `→` | Move to next field, or drill into a todo item's subtasks in the Todo Modal |
 | `g` | Jump to first task |
 | `G` | Jump to last task |
 | `Tab` | Move focus to the next area |
@@ -72,23 +72,32 @@ Visual cues you'll see without pressing anything: completed tasks (100%) are dim
 gray; overdue, incomplete tasks are red; today's column and any project deadline day
 are marked in the header.
 
-## 4. Todo List
+## 4. Todo Modal
 
-`T` toggles a todo-list popup that overlays the task view.
+`T` opens the Todo Modal, which overlays the task view. While it is open it captures
+all keyboard input: the project/task view cannot be navigated or edited, and global
+shortcuts (`Ctrl+s`, undo/redo, `?`, `\`, `Tab`/`Shift+Tab`, project/task/calendar
+keys, and `+`) are ignored. Only the bindings below plus `Ctrl+f` are active; `q`
+closes the modal rather than quitting the app.
 
 | Key | Interaction |
 |---|---|
-| `T` | Open/close the todo list |
+| `T` | Open/close the Todo Modal |
+| `q` | Close the Todo Modal (does not quit the app) |
 | `j`/`k`, `↓`/`↑` | Move between todo items (or between subtasks, once drilled in) |
 | `l` / `→` | Drill into a todo item's subtasks |
 | `h` / `←` | Back out of subtasks to the item level |
 | `a` | Add a new top-level todo item — **or**, if you're positioned inside a todo's subtasks, insert a new subtask right after the current one |
 | `i` | Append a new subtask to the end of the selected todo item's subtask list |
 | `Enter` | Edit the selected item's or subtask's text |
-| `Space` | Toggle complete. Completing the top 3 items or a linked task jumps you to that task's Progress field for a quick update; a matching task elsewhere is also located via `sync_project_with_todo_selection`-style lookup |
+| `Space` | Toggle complete. Completing a linked task closes the modal and jumps to that task's Progress field for a quick update; a matching task elsewhere is also located via `sync_project_with_todo_selection`-style lookup |
 | `-` | Remove the selected item (or subtask, if drilled in) |
 | `Shift+C` | Clear all completed items |
-| `Esc` | Close the todo list |
+| `Esc` | Cancel the current edit (removing a newly-created empty item); otherwise close the Todo Modal |
+| `Ctrl+f` | Push the todo list to your phone |
+
+Closing the modal restores the focus area you were in before opening it, except when
+completing a linked todo hands off directly to that task's Progress field.
 
 The first 3 undone items are shown bold ("priority"); once all three are done, the
 rest un-dim. Any todo item whose text matches a task name gets a highlighted row in

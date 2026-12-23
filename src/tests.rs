@@ -323,8 +323,118 @@ fn existing_todo_name_can_be_edited_and_undone() {
     app.input_buffer = "Renamed".into();
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.all_projects.todo_list[0].text, "Renamed");
+    assert!(app.todo_list_open);
+    key(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.all_projects.todo_list[0].text, "Renamed");
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.todo_list_open);
     key(&mut app, KeyCode::Char('u'));
     assert_eq!(app.all_projects.todo_list[0].text, "Old");
+}
+
+#[test]
+fn todo_modal_captures_input_and_restores_focus() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.all_projects.todo_list.push(TodoItem { text: "Todo".into(), completed: false, subtasks: vec![] });
+    app.focus_area = FocusArea::NtfyTopic;
+
+    key(&mut app, KeyCode::Char('T'));
+    assert!(app.todo_list_open);
+
+    key(&mut app, KeyCode::Char('D'));
+    assert_eq!(app.get_current_project().tasks.len(), 1);
+    key(&mut app, KeyCode::Char('X'));
+    assert!(!app.get_current_project().archived);
+    key(&mut app, KeyCode::Char('N'));
+    assert_eq!(app.current_project_index, 0);
+    key(&mut app, KeyCode::Char('?'));
+    assert!(!app.help_open);
+    key(&mut app, KeyCode::Char('\\'));
+    assert!(!app.column_config_open);
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus_area, FocusArea::NtfyTopic);
+    key(&mut app, KeyCode::Char('q'));
+    assert!(!app.should_quit);
+    assert!(!app.todo_list_open);
+    assert_eq!(app.focus_area, FocusArea::NtfyTopic);
+
+    key(&mut app, KeyCode::Char('T'));
+    assert!(app.todo_list_open);
+    key(&mut app, KeyCode::Char('T'));
+    assert!(!app.todo_list_open);
+    assert_eq!(app.focus_area, FocusArea::NtfyTopic);
+
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    key(&mut app, KeyCode::Char('T'));
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.todo_list_open);
+    assert_eq!(app.focus_area, FocusArea::Tasks);
+}
+
+#[test]
+fn todo_modal_escape_cancels_edit_before_closing() {
+    let mut app = app(vec![]);
+    app.all_projects.todo_list.push(TodoItem { text: "Old".into(), completed: false, subtasks: vec![] });
+
+    key(&mut app, KeyCode::Char('T'));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    app.input_buffer = "Changed".into();
+    key(&mut app, KeyCode::Esc);
+    assert!(app.todo_list_open);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert_eq!(app.all_projects.todo_list[0].text, "Old");
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.todo_list_open);
+}
+
+#[test]
+fn completing_linked_todo_closes_modal_and_opens_task_progress() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.get_current_project_mut().tasks[0].name = "Linked".into();
+    app.all_projects.todo_list.push(TodoItem { text: "Linked".into(), completed: false, subtasks: vec![] });
+    app.focus_area = FocusArea::Project(ProjectField::Name);
+
+    key(&mut app, KeyCode::Char('T'));
+    key(&mut app, KeyCode::Char(' '));
+    assert!(app.all_projects.todo_list[0].completed);
+    assert!(!app.todo_list_open);
+    assert_eq!(app.focus_area, FocusArea::Tasks);
+    assert_eq!(app.table_state.selected(), Some(0));
+    assert_eq!(app.selected_task_field, TaskField::Progress);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    assert_eq!(app.input_buffer, "0");
+}
+
+#[test]
+fn todo_modal_editing_does_not_bleed_input_into_background() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.all_projects.todo_list.push(TodoItem { text: "Todo".into(), completed: false, subtasks: vec![] });
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+
+    for focus in [FocusArea::Tasks, FocusArea::Project(ProjectField::Name), FocusArea::NtfyTopic] {
+        app.focus_area = focus;
+        key(&mut app, KeyCode::Char('T'));
+        key(&mut app, KeyCode::Enter);
+        app.input_buffer = "SECRET".into();
+        terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+        let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+        assert_eq!(rendered.matches("SECRET").count(), 1, "input leaked into background for {:?}", focus);
+        key(&mut app, KeyCode::Esc);
+        key(&mut app, KeyCode::Esc);
+        assert!(!app.todo_list_open);
+    }
+}
+
+#[test]
+fn ctrl_f_is_available_inside_todo_modal() {
+    let mut app = app(vec![]);
+    key(&mut app, KeyCode::Char('T'));
+    assert!(app.todo_list_open);
+    ctrl(&mut app, 'f');
+    assert_eq!(app.status_message, "Todo list is empty!");
+    assert!(app.todo_list_open);
 }
 
 #[test]

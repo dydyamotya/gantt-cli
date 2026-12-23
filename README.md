@@ -53,10 +53,14 @@ Press `?` in the application to see the full help screen.
 ### Todo List
 | Key | Action |
 |-----|--------|
-| `T` | Toggle todo list panel |
-| `+ / -` | Add/remove task from todo |
+| `T` | Open/close the Todo Modal (captures all input while open) |
+| `+` | Add selected task to todo (outside the modal) |
+| `-` | Remove todo item or subtask (inside the modal) |
 | `Space` | Toggle todo complete |
 | `Shift+C` | Clear completed todos |
+| `Esc` | Cancel editing, or close the Todo Modal |
+| `q` | Close the Todo Modal (does not quit the app) |
+| `Ctrl+f` | Push todo list to phone (ntfy) |
 
 ### Calendar
 | Key | Action |
