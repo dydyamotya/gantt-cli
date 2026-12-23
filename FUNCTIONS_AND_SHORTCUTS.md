@@ -4,10 +4,6 @@ A guide to everything you can *do* in gantt-cli and the key(s) that trigger it. 
 reflects the actual key-dispatch code in `src/main.rs`, not just the README, so it's
 current even where the README has drifted.
 
-> **Stale doc note:** Both `README.md` and the in-app footer hint still mention an `M`
-> key for a "toggle details view" feature. It no longer exists — pressing `M` does
-> nothing. Leftover reference to a removed feature.
->
 > **Removed:** The Scheduled Events / Reminders feature (`S` key) has been deleted
 > from the app — it's no longer available.
 
@@ -15,8 +11,8 @@ current even where the README has drifted.
 
 ## 1. Navigation & Focus
 
-The UI has three focus areas you cycle through: **Project fields → Task table → Ntfy
-topic field**. The Todo Modal sits outside this cycle and is opened with `T`.
+The UI has two focus areas you cycle through: **Project fields → Task table**. The Todo
+Modal sits outside this cycle and is opened with `T`.
 
 | Key | Interaction |
 |---|---|
@@ -32,7 +28,19 @@ topic field**. The Todo Modal sits outside this cycle and is opened with `T`.
 Moving up past the first task returns focus to the project fields; moving up from the
 project name field does nothing further (it's the top).
 
-## 2. Task Management
+## 2. Editing Input
+
+While editing a field (in the project/task view, the Todo Modal, or the Task Modal), the
+keyboard edits the text buffer:
+
+| Key | Interaction |
+|---|---|
+| `Enter` | Save the edited value and leave editing mode |
+| `Esc` | Cancel editing and discard the change |
+| `Backspace` | Delete the previous character |
+| `Ctrl+w` | Delete the previous word |
+
+## 3. Task Management
 
 | Key | Interaction |
 |---|---|
@@ -85,7 +93,7 @@ schedule, marks the app dirty, and gets its own undo snapshot. Closing the modal
 returns to the task table with the same task selected and syncs the modal's selected
 field back to the table when that column is visible.
 
-## 3. Gantt / Timeline View
+## 4. Gantt / Timeline View
 
 | Key | Interaction |
 |---|---|
@@ -99,7 +107,7 @@ Visual cues you'll see without pressing anything: completed tasks (100%) are dim
 gray; overdue, incomplete tasks are red; today's column and any project deadline day
 are marked in the header.
 
-## 4. Todo Modal
+## 5. Todo Modal
 
 `T` opens the Todo Modal, which overlays the task view. While it is open it captures
 all keyboard input: the project/task view cannot be navigated or edited, and global
@@ -132,10 +140,10 @@ the task table.
 
 **Push to phone**: `Ctrl+f` sends the whole todo list (grouped into Priority / Future /
 Done sections with emoji markers) as a push notification to `ntfy.sh`, using a
-per-install topic name that's editable via the Ntfy Topic field (`Tab` to it, `Enter`
-to edit).
+per-install topic name configured in `config.toml` via `ntfy_topic` (auto-generated
+when missing).
 
-## 5. Project Management
+## 6. Project Management
 
 gantt-cli manages multiple independent projects, each with its own tasks and dates.
 
@@ -151,7 +159,7 @@ gantt-cli manages multiple independent projects, each with its own tasks and dat
 | `Ctrl+d` | Delete the current project — **press twice** to confirm (any other key cancels); blocked if it's your only project |
 | `Ctrl+u` | Restore the most recently deleted project |
 
-## 6. Column Customization
+## 7. Column Customization
 
 `\` opens a small popup to show/hide task-table columns (Assigned To, Start Date, End
 Date, Duration, Progress, Dependencies — Name is always shown).
@@ -163,7 +171,7 @@ Date, Duration, Progress, Dependencies — Name is always shown).
 | `Space` / `Enter` | Toggle the selected column's visibility |
 | `Esc` / `\` | Close |
 
-## 7. Data, Undo & Session
+## 8. Data, Undo & Session
 
 | Key | Interaction |
 |---|---|
@@ -175,7 +183,7 @@ Date, Duration, Progress, Dependencies — Name is always shown).
 Undo/redo covers task edits, todo edits, project structure changes, archive/order changes,
 and UI settings — it snapshots the entire data set plus deleted-project and config state.
 
-## 8. Help
+## 9. Help
 
 | Key | Interaction |
 |---|---|

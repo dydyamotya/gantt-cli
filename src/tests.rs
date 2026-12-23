@@ -336,7 +336,7 @@ fn existing_todo_name_can_be_edited_and_undone() {
 fn todo_modal_captures_input_and_restores_focus() {
     let mut app = app(vec![task(1, None, &[], 3)]);
     app.all_projects.todo_list.push(TodoItem { text: "Todo".into(), completed: false, subtasks: vec![] });
-    app.focus_area = FocusArea::NtfyTopic;
+    app.focus_area = FocusArea::Project(ProjectField::Name);
 
     key(&mut app, KeyCode::Char('T'));
     assert!(app.todo_list_open);
@@ -352,17 +352,17 @@ fn todo_modal_captures_input_and_restores_focus() {
     key(&mut app, KeyCode::Char('\\'));
     assert!(!app.column_config_open);
     key(&mut app, KeyCode::Tab);
-    assert_eq!(app.focus_area, FocusArea::NtfyTopic);
+    assert_eq!(app.focus_area, FocusArea::Project(ProjectField::Name));
     key(&mut app, KeyCode::Char('q'));
     assert!(!app.should_quit);
     assert!(!app.todo_list_open);
-    assert_eq!(app.focus_area, FocusArea::NtfyTopic);
+    assert_eq!(app.focus_area, FocusArea::Project(ProjectField::Name));
 
     key(&mut app, KeyCode::Char('T'));
     assert!(app.todo_list_open);
     key(&mut app, KeyCode::Char('T'));
     assert!(!app.todo_list_open);
-    assert_eq!(app.focus_area, FocusArea::NtfyTopic);
+    assert_eq!(app.focus_area, FocusArea::Project(ProjectField::Name));
 
     app.focus_area = FocusArea::Tasks;
     app.table_state.select(Some(0));
@@ -413,7 +413,7 @@ fn todo_modal_editing_does_not_bleed_input_into_background() {
     app.all_projects.todo_list.push(TodoItem { text: "Todo".into(), completed: false, subtasks: vec![] });
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
 
-    for focus in [FocusArea::Tasks, FocusArea::Project(ProjectField::Name), FocusArea::NtfyTopic] {
+    for focus in [FocusArea::Tasks, FocusArea::Project(ProjectField::Name)] {
         app.focus_area = focus;
         key(&mut app, KeyCode::Char('T'));
         key(&mut app, KeyCode::Enter);
@@ -891,16 +891,28 @@ fn viewport_scrolling_is_saturating_and_not_undoable() {
 }
 
 #[test]
-fn config_topic_edits_are_restored_with_undo() {
+fn footer_shows_only_status_and_help_hint() {
     let mut app = app(vec![]);
-    app.config.ntfy_topic = Some("initial".into());
-    app.focus_area = FocusArea::NtfyTopic;
+    app.config.ntfy_topic = Some("secret-topic".into());
+    app.status_message = "Status text".into();
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let normal: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+    assert!(normal.contains("Status text"));
+    assert!(normal.contains("(?) Help"));
+    assert!(!normal.contains("ntfy"));
+    assert!(!normal.contains("secret-topic"));
+
+    app.focus_area = FocusArea::Project(ProjectField::Name);
     key(&mut app, KeyCode::Enter);
-    app.input_buffer = "changed".into();
-    key(&mut app, KeyCode::Enter);
-    assert_eq!(app.config.ntfy_topic.as_deref(), Some("changed"));
-    key(&mut app, KeyCode::Char('u'));
-    assert_eq!(app.config.ntfy_topic.as_deref(), Some("initial"));
+    app.status_message = "Editing status".into();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let editing: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+    assert!(editing.contains("Editing status"));
+    assert!(!editing.contains("(?) Help"));
+    assert!(!editing.contains("Editing..."));
+    assert!(!editing.contains("Ctrl-w"));
 }
 
 #[test]

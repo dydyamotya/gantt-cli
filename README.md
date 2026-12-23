@@ -38,6 +38,14 @@ Press `?` in the application to see the full help screen.
 | `Tab/Shift+Tab` | Switch focus areas |
 | `g/G` | Go to top/bottom |
 
+### Editing
+| Key | Action |
+|-----|--------|
+| `Enter` | Save edited value |
+| `Esc` | Cancel editing |
+| `Backspace` | Delete previous character |
+| `Ctrl+w` | Delete previous word |
+
 ### Task Operations
 | Key | Action |
 |-----|--------|
@@ -48,7 +56,6 @@ Press `?` in the application to see the full help screen.
 | `Enter` | Edit selected field |
 | `o` | Open Task Modal to edit all task fields |
 | `> / <` | Indent/unindent task |
-| `M` | Toggle details view |
 | `K/J` | Move task up/down |
 
 ### Todo List

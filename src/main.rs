@@ -333,7 +333,6 @@ enum ProjectField {
 enum FocusArea {
     Project(ProjectField),
     Tasks,
-    NtfyTopic,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -1970,24 +1969,18 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 FocusArea::Tasks => {
                     app.focus_area = FocusArea::Project(ProjectField::Name);
                 }
-                FocusArea::NtfyTopic => {
-                    app.focus_area = FocusArea::Project(ProjectField::Name);
-                }
             }
         }
         KeyCode::BackTab => {
             match app.focus_area {
                 FocusArea::Project(_) => {
-                    app.focus_area = FocusArea::NtfyTopic;
-                }
-                FocusArea::Tasks => {
-                    app.focus_area = FocusArea::Project(ProjectField::Name);
-                }
-                FocusArea::NtfyTopic => {
                     app.focus_area = FocusArea::Tasks;
                     if app.table_state.selected().is_none() && !app.get_current_project().tasks.is_empty() {
                         app.table_state.select(Some(0));
                     }
+                }
+                FocusArea::Tasks => {
+                    app.focus_area = FocusArea::Project(ProjectField::Name);
                 }
             }
         },
@@ -2078,10 +2071,6 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                             app.status_message = "Cannot edit Start Date: dependencies are not all finished.".to_string();
                         }
                     }
-                }
-                FocusArea::NtfyTopic => {
-                    app.input_mode = InputMode::Editing;
-                    load_buffer_for_editing(app);
                 }
             }
         }
@@ -2423,14 +2412,6 @@ fn navigate_up(app: &mut App) {
                 }
             }
         }
-        FocusArea::NtfyTopic => {
-            if !app.get_current_project().tasks.is_empty() {
-                app.focus_area = FocusArea::Tasks;
-                app.table_state.select(Some(app.get_current_project().tasks.len() - 1));
-            } else {
-                app.focus_area = FocusArea::Project(ProjectField::EndDate);
-            }
-        }
     }
 }
 
@@ -2451,7 +2432,6 @@ fn navigate_down(app: &mut App) {
                 }
             }
         }
-        FocusArea::NtfyTopic => {}
     }
 }
 
@@ -2598,9 +2578,6 @@ fn load_buffer_for_editing(app: &mut App) {
                 let field = app.selected_task_field;
                 app.input_buffer = task_field_edit_text(app, index, field);
             }
-        }
-        FocusArea::NtfyTopic => {
-            app.input_buffer = app.config.ntfy_topic.clone().unwrap_or_default();
         }
     }
 }
@@ -2838,10 +2815,6 @@ fn save_buffer_to_task(app: &mut App) {
                 let _ = apply_task_field_input(app, index, selected_task_field, &input_buffer_owned);
             }
         }
-        FocusArea::NtfyTopic => {
-            app.config.ntfy_topic = Some(input_buffer_owned);
-            app.is_dirty = true;
-        }
     }
 }
 
@@ -3001,15 +2974,6 @@ fn ui(frame: &mut Frame, app: &mut App) {
                     let cursor_y = tasks_area.y + (selected_row_index - app.table_state.offset()) as u16;
                     frame.set_cursor_position((cursor_x, cursor_y));
                 }
-            }
-            FocusArea::NtfyTopic => {
-                let row = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(30), Constraint::Percentage(30), Constraint::Percentage(40)])
-                    .split(footer_area);
-                let topic_area = row[1];
-                let cursor_x = topic_area.x + "ntfy channel name: > ".len() as u16 + UnicodeWidthStr::width(app.input_buffer.as_str()) as u16;
-                frame.set_cursor_position((cursor_x, topic_area.y));
             }
         }
         }
@@ -3585,31 +3549,18 @@ fn render_gantt_chart(frame: &mut Frame, area: Rect, app: &mut App) {
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let palette = Palette::for_theme(app.config.theme);
     let help_text = match app.input_mode {
-        InputMode::Normal => "(?) Help | Nav(Tab) | A/a/s(Add) | </>(Ind) | D(el) | (M)ore | (T)odo | (Ctrl-s)ave | (q)uit",
-        InputMode::Editing => "Editing... (Enter) save | (Esc) cancel | (Ctrl-w) del word",
-    };
-
-    let topic_display = if !app.todo_list_open && app.focus_area == FocusArea::NtfyTopic && app.input_mode == InputMode::Editing {
-        format!("ntfy channel name: > {}", app.input_buffer)
-    } else {
-        format!("ntfy channel name: {}", app.config.ntfy_topic.as_ref().unwrap_or(&"none".into()))
-    };
-    let topic_style = if !app.todo_list_open && app.focus_area == FocusArea::NtfyTopic {
-        Style::default().bg(palette.focus_bg).fg(palette.on_focus_fg)
-    } else {
-        Style::default()
+        InputMode::Normal => "(?) Help",
+        InputMode::Editing => "",
     };
 
     let row = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(30), Constraint::Percentage(30), Constraint::Percentage(40)])
+        .constraints([Constraint::Min(0), Constraint::Length(8)])
         .split(area);
 
     frame.render_widget(Paragraph::new(app.status_message.clone()).alignment(Alignment::Left), row[0]);
-    frame.render_widget(Paragraph::new(topic_display).style(topic_style).alignment(Alignment::Left), row[1]);
-    frame.render_widget(Paragraph::new(help_text).alignment(Alignment::Right).wrap(Wrap { trim: true }), row[2]);
+    frame.render_widget(Paragraph::new(help_text).alignment(Alignment::Right), row[1]);
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {

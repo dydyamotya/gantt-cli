@@ -103,6 +103,10 @@ _Avoid_: Skin, color scheme
 The strftime-style pattern in the Application Config used both to display dates and to accept date input, defaulting to `%m/%d/%Y`.
 _Avoid_: Date mask, locale format
 
+**Status Bar**:
+The single-line strip at the bottom of the workspace that shows the latest status message, with access to Help in normal mode.
+_Avoid_: Footer, status line
+
 ### Storage
 
 **Application Config**:
