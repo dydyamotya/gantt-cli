@@ -1,3 +1,4 @@
+use chrono::format::{Item as FormatItem, Numeric, StrftimeItems};
 use chrono::{Datelike, Duration, Local, NaiveDate, Weekday};
 use crossterm::{
     event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
@@ -250,6 +251,12 @@ impl Palette {
     }
 }
 
+const DEFAULT_DATE_FORMAT: &str = "%m/%d/%Y";
+
+fn default_date_format() -> String {
+    DEFAULT_DATE_FORMAT.to_string()
+}
+
 #[derive(Clone, Debug)]
 struct AppConfig {
     projects_file: PathBuf,
@@ -257,6 +264,7 @@ struct AppConfig {
     compact_timeline: bool,
     show_archived: bool,
     theme: Theme,
+    date_format: String,
     column_visibility: ColumnVisibility,
 }
 
@@ -271,6 +279,8 @@ struct AppConfigRaw {
     show_archived: bool,
     #[serde(default)]
     theme: Theme,
+    #[serde(default = "default_date_format")]
+    date_format: String,
     #[serde(default)]
     column_visibility: ColumnVisibility,
 }
@@ -403,6 +413,7 @@ impl AppConfig {
             compact_timeline: false,
             show_archived: false,
             theme: Theme::Dark,
+            date_format: default_date_format(),
             column_visibility: ColumnVisibility::default(),
         }
     }
@@ -429,12 +440,21 @@ fn load_or_create_config() -> Result<(PathBuf, AppConfig), String> {
                 raw.projects_file
             ));
         }
+        validate_date_format(&raw.date_format).map_err(|error| {
+            format!(
+                "Invalid config file {}: invalid `date_format` {:?}: {}",
+                config_path.display(),
+                raw.date_format,
+                error
+            )
+        })?;
         let config = AppConfig {
             projects_file,
             ntfy_topic: raw.ntfy_topic,
             compact_timeline: raw.compact_timeline,
             show_archived: raw.show_archived,
             theme: raw.theme,
+            date_format: raw.date_format,
             column_visibility: raw.column_visibility,
         };
         Ok((config_path, config))
@@ -506,6 +526,7 @@ fn apply_config_to_document(doc: &mut DocumentMut, config: &AppConfig) {
     set_bool_if_changed(root, "compact_timeline", config.compact_timeline);
     set_bool_if_changed(root, "show_archived", config.show_archived);
     set_string_if_changed(root, "theme", config.theme.as_str());
+    set_string_if_changed(root, "date_format", &config.date_format);
     match &config.ntfy_topic {
         Some(topic) => set_string_if_changed(root, "ntfy_topic", topic),
         None => {
@@ -1520,12 +1541,46 @@ fn task_end(start: NaiveDate, duration: i64) -> Option<NaiveDate> {
     add_days(start, duration.checked_sub(1)?)
 }
 
-fn parse_date_input(value: &str) -> Option<NaiveDate> {
+fn validate_date_format(format: &str) -> Result<(), String> {
+    if format.trim().is_empty() {
+        return Err("must not be empty".to_string());
+    }
+    let mut has_year = false;
+    for item in StrftimeItems::new(format) {
+        match item {
+            FormatItem::Error => return Err("contains an invalid strftime specifier".to_string()),
+            FormatItem::Numeric(Numeric::Year | Numeric::YearMod100, _) => has_year = true,
+            _ => {}
+        }
+    }
+    if !has_year {
+        return Err("must include a year specifier (%Y or %y)".to_string());
+    }
+    let sample = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+    let mut formatted = String::new();
+    if std::fmt::Write::write_fmt(&mut formatted, format_args!("{}", sample.format(format))).is_err() {
+        return Err("must describe a complete date (day, month, and year)".to_string());
+    }
+    match NaiveDate::parse_from_str(&formatted, format) {
+        Ok(parsed) if parsed == sample => Ok(()),
+        _ => Err("must describe a complete date (day, month, and year)".to_string()),
+    }
+}
+
+fn parse_date_input(value: &str, format: &str) -> Option<NaiveDate> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("today") { return Some(Local::now().date_naive()); }
-    let year = value.rsplit('/').next()?;
-    let format = if year.len() == 2 { "%m/%d/%y" } else { "%m/%d/%Y" };
-    NaiveDate::parse_from_str(value, format).ok()
+    let date = NaiveDate::parse_from_str(value, format).ok()?;
+    let uses_full_year = StrftimeItems::new(format)
+        .any(|item| matches!(item, FormatItem::Numeric(Numeric::Year, _)));
+    if uses_full_year && !(1000..=9999).contains(&date.year()) {
+        return None;
+    }
+    Some(date)
+}
+
+fn format_date_input(date: NaiveDate, format: &str) -> String {
+    date.format(format).to_string()
 }
 
 fn parse_duration_input(value: &str, start: NaiveDate) -> Option<i64> {
@@ -2377,11 +2432,12 @@ fn go_to_bottom(app: &mut App) {
 }
 
 fn load_buffer_for_editing(app: &mut App) {
+    let date_format = app.config.date_format.clone();
     let current_project = app.get_current_project();
     match app.focus_area {
         FocusArea::Project(ProjectField::Name) => app.input_buffer = current_project.project_name.clone(),
-        FocusArea::Project(ProjectField::StartDate) => app.input_buffer = current_project.project_start_date.format("%m/%d/%Y").to_string(),
-        FocusArea::Project(ProjectField::EndDate) => app.input_buffer = current_project.project_end_date.map_or_else(|| "".to_string(), |d| d.format("%m/%d/%Y").to_string()),
+        FocusArea::Project(ProjectField::StartDate) => app.input_buffer = format_date_input(current_project.project_start_date, &date_format),
+        FocusArea::Project(ProjectField::EndDate) => app.input_buffer = current_project.project_end_date.map_or_else(|| "".to_string(), |d| format_date_input(d, &date_format)),
         FocusArea::Tasks => {
             if let Some(index) = app.table_state.selected() {
                 let task = &current_project.tasks[index];
@@ -2397,8 +2453,8 @@ fn load_buffer_for_editing(app: &mut App) {
                             .collect::<Vec<_>>()
                             .join(", ")
                     },
-                    TaskField::EndDate => task.end_date.map_or("".to_string(), |d| d.format("%m/%d/%Y").to_string()),
-                    TaskField::StartDate => task.manual_start_date.map_or("".to_string(), |d| d.format("%m/%d/%Y").to_string()),
+                    TaskField::EndDate => task.end_date.map_or("".to_string(), |d| format_date_input(d, &date_format)),
+                    TaskField::StartDate => task.manual_start_date.map_or("".to_string(), |d| format_date_input(d, &date_format)),
                 };
             }
         }
@@ -2427,6 +2483,8 @@ fn save_buffer_to_task(app: &mut App) {
     let selected_task_field = app.selected_task_field;
     let input_buffer_owned = app.input_buffer.clone(); // Clone input_buffer
     let selected_table_index = app.table_state.selected(); // Get selected_index before mutable borrow
+    let date_format = app.config.date_format.clone();
+    let invalid_date_message = format!("Invalid date. Expected format {} or 'today'.", date_format);
 
     match focus_area {
         FocusArea::Project(field) => {
@@ -2434,19 +2492,19 @@ fn save_buffer_to_task(app: &mut App) {
             match field {
                 ProjectField::Name => current_project.project_name = input_buffer_owned.clone(),
                 ProjectField::StartDate => {
-                    if let Some(date) = parse_date_input(&input_buffer_owned) {
+                    if let Some(date) = parse_date_input(&input_buffer_owned, &date_format) {
                         current_project.project_start_date = date;
                     } else {
-                        app.status_message = "Invalid date format. Please use mm/dd/yyyy or 'today'.".to_string();
+                        app.status_message = invalid_date_message.clone();
                     }
                 }
                 ProjectField::EndDate => {
                     if input_buffer_owned.is_empty() {
                         current_project.project_end_date = None;
-                    } else if let Some(date) = parse_date_input(&input_buffer_owned) {
+                    } else if let Some(date) = parse_date_input(&input_buffer_owned, &date_format) {
                         current_project.project_end_date = Some(date);
                     } else {
-                        app.status_message = "Invalid date format. Please use mm/dd/yyyy or 'today'.".to_string();
+                        app.status_message = invalid_date_message.clone();
                     }
                 }
             }
@@ -2486,9 +2544,9 @@ fn save_buffer_to_task(app: &mut App) {
                     }
                 } else if selected_task_field == TaskField::EndDate {
                     let start_date = app.get_current_project().tasks[index].start_date;
-                    let new_end = parse_date_input(&input_buffer_owned);
+                    let new_end = parse_date_input(&input_buffer_owned, &date_format);
                     if new_end.is_none() {
-                        app.status_message = "Invalid date format. Please use mm/dd/yyyy or 'today'.".to_string();
+                        app.status_message = invalid_date_message.clone();
                     }
                     if let Some(end) = new_end {
                         if let Some(start) = start_date {
@@ -2520,7 +2578,7 @@ fn save_buffer_to_task(app: &mut App) {
                             if input_buffer_owned.is_empty() {
                                 task.manual_start_date = None;
                             } else {
-                                let new_start = parse_date_input(&input_buffer_owned);
+                                let new_start = parse_date_input(&input_buffer_owned, &date_format);
                                 if let Some(new_start) = new_start {
                                     // Keep existing duration; end date is recalculated from start + duration
                                     task.manual_start_date = Some(new_start);
@@ -2530,7 +2588,7 @@ fn save_buffer_to_task(app: &mut App) {
                                         app.status_message = "Dependencies cleared for task with manual start date.".to_string();
                                     }
                                 } else {
-                                    app.status_message = "Invalid date format. Please use mm/dd/yyyy or 'today'.".to_string();
+                                    app.status_message = invalid_date_message.clone();
                                 }
                             }
                         }
@@ -2607,8 +2665,10 @@ fn calculate_column_widths(app: &App) -> [u16; 8] {
             .max().unwrap_or(0).max(UnicodeWidthStr::width("Assigned")) as u16 + PADDING
     } else { 0 };
 
-    let start_col_width = if vis.start_date { UnicodeWidthStr::width("mm/dd/yyyy") as u16 + PADDING } else { 0 };
-    let end_col_width = if vis.end_date { UnicodeWidthStr::width("mm/dd/yyyy") as u16 + PADDING } else { 0 };
+    let date_sample = format_date_input(app.today, &app.config.date_format);
+    let date_col_width = UnicodeWidthStr::width(date_sample.as_str()) as u16;
+    let start_col_width = if vis.start_date { date_col_width + PADDING } else { 0 };
+    let end_col_width = if vis.end_date { date_col_width + PADDING } else { 0 };
     let dur_col_width = if vis.duration { UnicodeWidthStr::width("Dur").max(4) as u16 + PADDING } else { 0 };
     let prog_col_width = if vis.progress { UnicodeWidthStr::width("Prog%").max(4) as u16 + PADDING } else { 0 };
 
@@ -2886,13 +2946,14 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
     let start_date_style = if app.focus_area == FocusArea::Project(ProjectField::StartDate) { Style::default().bg(palette.focus_bg) } else { Style::default() };
     let end_date_style = if app.focus_area == FocusArea::Project(ProjectField::EndDate) { Style::default().bg(palette.focus_bg) } else { Style::default() };
 
+    let date_format = app.config.date_format.clone();
     let name_text = if app.focus_area == FocusArea::Project(ProjectField::Name) && app.input_mode == InputMode::Editing { &app.input_buffer } else { &current_project.project_name };
-    let start_date_text = if app.focus_area == FocusArea::Project(ProjectField::StartDate) && app.input_mode == InputMode::Editing { app.input_buffer.clone() } else { current_project.project_start_date.format("%m/%d/%Y").to_string() };
+    let start_date_text = if app.focus_area == FocusArea::Project(ProjectField::StartDate) && app.input_mode == InputMode::Editing { app.input_buffer.clone() } else { format_date_input(current_project.project_start_date, &date_format) };
 
     let end_date_text = if app.focus_area == FocusArea::Project(ProjectField::EndDate) && app.input_mode == InputMode::Editing {
         app.input_buffer.clone()
     } else {
-        current_project.project_end_date.map_or_else(|| "-".to_string(), |d| d.format("%m/%d/%Y").to_string())
+        current_project.project_end_date.map_or_else(|| "-".to_string(), |d| format_date_input(d, &date_format))
     };
 
     let archived_count = app.all_projects.projects.iter().filter(|p| p.archived).count();
@@ -3019,8 +3080,8 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
         let cells_data = vec![
             (TaskField::Name, name_display),
             (TaskField::AssignedTo, task.assigned_to.clone()),
-            (TaskField::StartDate, task.start_date.map_or_else(|| "-".to_string(), |d| d.format("%m/%d/%Y").to_string())),
-            (TaskField::EndDate, task.end_date.map_or_else(|| "-".to_string(), |d| d.format("%m/%d/%Y").to_string())),
+            (TaskField::StartDate, task.start_date.map_or_else(|| "-".to_string(), |d| format_date_input(d, &date_format))),
+            (TaskField::EndDate, task.end_date.map_or_else(|| "-".to_string(), |d| format_date_input(d, &date_format))),
             (TaskField::Duration, task.duration.to_string()),
             (TaskField::Progress, task.progress.to_string()),
             (TaskField::Dependencies, deps_str),

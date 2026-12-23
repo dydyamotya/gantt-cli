@@ -328,10 +328,14 @@ fn existing_todo_name_can_be_edited_and_undone() {
 }
 
 #[test]
-fn all_date_editors_accept_four_digit_years() {
+fn all_date_editors_accept_configured_format_dates() {
     let expected = NaiveDate::from_ymd_opt(2027, 12, 31).unwrap();
-    assert_eq!(parse_date_input("12/31/2027"), Some(expected));
-    assert_eq!(parse_date_input("12/31/27"), Some(expected));
+    assert_eq!(parse_date_input("12/31/2027", DEFAULT_DATE_FORMAT), Some(expected));
+    assert_eq!(parse_date_input("12/31/27", DEFAULT_DATE_FORMAT), None);
+    assert_eq!(parse_date_input("12/31/27", "%m/%d/%y"), Some(expected));
+    assert_eq!(parse_date_input("31.12.2027", "%d.%m.%Y"), Some(expected));
+    assert_eq!(parse_date_input("31.12.2027", DEFAULT_DATE_FORMAT), None);
+    assert_eq!(parse_date_input("TODAY", "%d.%m.%Y"), Some(Local::now().date_naive()));
     let mut app = app(vec![task(1, None, &[], 1)]);
     for field in [ProjectField::StartDate, ProjectField::EndDate] {
         app.focus_area = FocusArea::Project(field); app.input_buffer = "12/31/2027".into();
@@ -349,6 +353,46 @@ fn all_date_editors_accept_four_digit_years() {
     app.selected_task_field = TaskField::StartDate;
     load_buffer_for_editing(&mut app);
     assert_eq!(app.input_buffer, "12/31/2027");
+}
+
+#[test]
+fn custom_date_format_applies_to_editing_display_and_errors() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.config.date_format = "%Y-%m-%d".into();
+    app.focus_area = FocusArea::Project(ProjectField::StartDate);
+    load_buffer_for_editing(&mut app);
+    assert_eq!(app.input_buffer, "2026-10-17");
+    app.input_buffer = "2027-12-31".into();
+    save_buffer_to_task(&mut app);
+    assert_eq!(app.get_current_project().project_start_date, NaiveDate::from_ymd_opt(2027, 12, 31).unwrap());
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::StartDate;
+    app.input_buffer = "2027-12-31".into();
+    save_buffer_to_task(&mut app);
+    app.recalculate_schedule();
+    assert_eq!(app.get_current_project().tasks[0].start_date, NaiveDate::from_ymd_opt(2027, 12, 31));
+    load_buffer_for_editing(&mut app);
+    assert_eq!(app.input_buffer, "2027-12-31");
+    app.input_buffer = "12/31/2027".into();
+    save_buffer_to_task(&mut app);
+    assert!(app.status_message.contains("%Y-%m-%d"));
+
+    app.get_current_project_mut().project_start_date = NaiveDate::from_ymd_opt(2027, 12, 31).unwrap();
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("2027-12-31"));
+}
+
+#[test]
+fn date_format_validation_requires_complete_date_with_year() {
+    assert!(validate_date_format("%m/%d/%Y").is_ok());
+    assert!(validate_date_format("%d.%m.%y").is_ok());
+    assert!(validate_date_format("%Y-%m-%d").is_ok());
+    for bad in ["", "   ", "%Y-%m-%d %Q", "%m/%d", "%Y", "%Y-%m-%d %H:%M"] {
+        assert!(validate_date_format(bad).is_err(), "expected {bad:?} to be rejected");
+    }
 }
 
 #[test]
@@ -501,10 +545,12 @@ fn config_topic_edits_are_restored_with_undo() {
 fn theme_config_defaults_to_dark_and_rejects_unknown_values() {
     let default: AppConfigRaw = toml_edit::de::from_str("projects_file = \"/tmp/projects.json\"\n").unwrap();
     assert_eq!(default.theme, Theme::Dark);
+    assert_eq!(default.date_format, DEFAULT_DATE_FORMAT);
     let light: AppConfigRaw = toml_edit::de::from_str(
-        "projects_file = \"/tmp/projects.json\"\ntheme = \"light\"\n",
+        "projects_file = \"/tmp/projects.json\"\ntheme = \"light\"\ndate_format = \"%Y-%m-%d\"\n",
     ).unwrap();
     assert_eq!(light.theme, Theme::Light);
+    assert_eq!(light.date_format, "%Y-%m-%d");
     assert!(toml_edit::de::from_str::<AppConfigRaw>(
         "projects_file = \"/tmp/projects.json\"\ntheme = \"sepia\"\n",
     ).is_err());
@@ -519,8 +565,10 @@ fn missing_theme_is_written_on_save_while_preserving_comments() {
     let saved = fs::read_to_string(file.config_path()).unwrap();
     assert!(saved.contains("# keep this comment"));
     assert!(saved.contains("theme = \"dark\""));
+    assert!(saved.contains("date_format = \"%m/%d/%Y\""));
     let raw: AppConfigRaw = toml_edit::de::from_str(&saved).unwrap();
     assert_eq!(raw.theme, Theme::Dark);
+    assert_eq!(raw.date_format, DEFAULT_DATE_FORMAT);
 }
 
 #[test]

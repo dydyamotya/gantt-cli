@@ -91,6 +91,10 @@ _Avoid_: Trash, removed project
 A named built-in color palette for the interface, selected in the Application Config as `dark` or `light` and intended to match the terminal's own background.
 _Avoid_: Skin, color scheme
 
+**Date Format**:
+The strftime-style pattern in the Application Config used both to display dates and to accept date input, defaulting to `%m/%d/%Y`.
+_Avoid_: Date mask, locale format
+
 ### Storage
 
 **Application Config**:

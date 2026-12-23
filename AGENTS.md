@@ -7,7 +7,7 @@
 - `cargo test` runs the regression suite; verify UI changes with `cargo check` plus a manual TUI run.
 - **Run against a throwaway data dir** so you don't touch the real database:
   `HOME=$(mktemp -d) cargo run`
-- Config file: `~/.config/gantt-cli/config.toml` (`%APPDATA%\gantt-cli\config.toml` on Windows), hand-edited TOML holding `projects_file` (required, absolute), `ntfy_topic` (optional), `compact_timeline`, `show_archived`, `theme`, and `[column_visibility]`. Missing config is created with defaults; invalid config prints to stderr and exits non-zero before entering the TUI. Saves update only mutable keys via `toml_edit` to preserve comments/formatting.
+- Config file: `~/.config/gantt-cli/config.toml` (`%APPDATA%\gantt-cli\config.toml` on Windows), hand-edited TOML holding `projects_file` (required, absolute), `ntfy_topic` (optional), `compact_timeline`, `show_archived`, `theme`, `date_format` (validated strftime pattern with a year), and `[column_visibility]`. Missing config is created with defaults; invalid config prints to stderr and exits non-zero before entering the TUI. Saves update only mutable keys via `toml_edit` to preserve comments/formatting.
 - Projects file: path from `config.toml`, default `~/.config/gantt-cli/projects.json` (`%APPDATA%\gantt-cli\projects.json` on Windows), plain JSON holding only `projects`, `active_project_index`, and `todo_list`, written atomically in full on save. A missing file creates a default demo project; an existing but invalid/corrupt file is rejected and left untouched; legacy pref keys in old files are ignored on load and stripped on next save (no pref migration).
 - `package.json` / `package-lock.json` are stray Node files with no scripts; ignore them. `todo.txt` is scratch notes.
 

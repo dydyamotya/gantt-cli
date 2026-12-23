@@ -51,8 +51,8 @@ While editing a field:
 - **Duration**: a number of days, or a number with a `w`/`m`/`y` suffix (weeks/months/years), e.g. `2w` → 14 days.
 - **Progress**: 0–100 (values above 100 are clamped).
 - **Dependencies**: comma-separated task IDs (the short outline IDs shown in the table, e.g. `1a`, `2`). Setting any dependency clears the task's manual start date (dates become dependency-driven). Invalid IDs are dropped with a status-bar warning.
-- **Start Date**: `mm/dd/yyyy` or `mm/dd/yy` or the literal word `today`. Only editable if the task has no incomplete dependencies — otherwise you get "Cannot edit Start Date: dependencies are not all finished." Setting a manual start date clears any dependencies.
-- **End Date**: `mm/dd/yyyy` or `mm/dd/yy` or `today` — this recomputes the task's *duration* to match, rather than being stored directly.
+- **Start Date**: the configured `date_format` (default `%m/%d/%Y`, i.e. `mm/dd/yyyy`) or the literal word `today` (case-insensitive). Only editable if the task has no incomplete dependencies — otherwise you get "Cannot edit Start Date: dependencies are not all finished." Setting a manual start date clears any dependencies.
+- **End Date**: the configured `date_format` or `today` — this recomputes the task's *duration* to match, rather than being stored directly.
 
 Task dates are otherwise computed automatically: a task with dependencies starts the
 day after its last dependency finishes; a parent task's start/end always expands to
