@@ -87,7 +87,11 @@ _Avoid_: Channel, topic name
 
 **Timeline Window**:
 The visible span of dates in the Gantt view, positioned by a day offset and adjustable by scrolling.
-_Avoid_: Viewport, range
+_Avoid_: Viewport, range, calendar
+
+**Date Picker**:
+A modal grid for choosing a date for a date field. It opens over the current view, takes exclusive input while open, and returns to the field it was opened from on commit or cancel.
+_Avoid_: Calendar, date popup, date chooser
 
 **Highlight Mode**:
 The rule used to color timeline cells and tasks: Today highlights tasks active on the current date, while Urgent emphasizes tasks that are behind schedule.

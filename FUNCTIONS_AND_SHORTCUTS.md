@@ -30,15 +30,47 @@ project name field does nothing further (it's the top).
 
 ## 2. Editing Input
 
+Text fields edit directly while editing; pressing `Enter` on a date field opens the
+Date Picker (see below).
+
 While editing a field (in the project/task view, the Todo Modal, or the Task Modal), the
 keyboard edits the text buffer:
 
 | Key | Interaction |
 |---|---|
-| `Enter` | Save the edited value and leave editing mode |
+| `Enter` | Save the edited value and leave editing mode (opens the Date Picker on date fields) |
 | `Esc` | Cancel editing and discard the change |
 | `Backspace` | Delete the previous character |
 | `Ctrl+w` | Delete the previous word |
+
+### Date Picker
+
+Pressing `Enter` on any editable date field (Project Start/End, Task Start/End in the
+table or Task Modal) opens a Date Picker modal with a month grid, while open it captures
+all keyboard input. The grid starts on the current date value when present (otherwise
+the computed or project date, or today), shows today in its own palette color and the
+highlighted day as selected, and follows the month when the highlight crosses a month
+boundary. `week_start` in `config.toml` chooses the first weekday (`monday` default,
+`sunday`, or `saturday`).
+
+| Key | Interaction |
+|---|---|
+| `h`/`l`, `←`/`→` | Previous / next day |
+| `k`/`j`, `↑`/`↓` | Previous / next week |
+| `H`/`L` | Previous / next month (wraps across years) |
+| `K`/`J` | Previous / next year (same month/day, clamped) |
+| `t` | Jump highlight to today (local timezone) |
+| `Enter` | Pick highlighted date and commit through normal validation |
+| `Esc` / `q` | Cancel without changes |
+| `i` / `Tab` | Switch to raw text editing of the field (`date_format`, `today`, empty) |
+| `Backspace` / `Delete` | Commit the empty value where empty is meaningful (Task Start → `(auto)`, Project End → none) |
+
+In raw text mode `Enter` commits (success closes the picker; invalid input stays in text
+mode with the error), `Esc`/`Tab`/`i` return to the grid without applying, and a second
+`Esc` from the grid cancels. Invalid selections (for example an End Date before the
+start) keep the picker open with the existing error message; an unchanged commit closes
+without adding an undo entry. Inside the Task Modal the picker overlays the modal and
+returns to the same field when committed or cancelled.
 
 ## 3. Task Management
 
@@ -60,8 +92,8 @@ While editing a field:
 - **Duration**: a number of days, or a number with a `w`/`m`/`y` suffix (weeks/months/years), e.g. `2w` → 14 days.
 - **Progress**: 0–100 (values above 100 are clamped).
 - **Dependencies**: comma-separated task IDs (the short outline IDs shown in the table, e.g. `1a`, `2`). Setting any dependency clears the task's manual start date (dates become dependency-driven). Invalid IDs are dropped with a status-bar warning.
-- **Start Date**: the configured `date_format` (default `%m/%d/%Y`, i.e. `mm/dd/yyyy`) or the literal word `today` (case-insensitive). Only editable if the task has no incomplete dependencies — otherwise you get "Cannot edit Start Date: dependencies are not all finished." Setting a manual start date clears any dependencies.
-- **End Date**: the configured `date_format` or `today` — this recomputes the task's *duration* to match, rather than being stored directly.
+- **Start Date**: pressing `Enter` opens the Date Picker; `i`/`Tab` in the picker switches to the configured `date_format` (default `%m/%d/%Y`, i.e. `mm/dd/yyyy`) or the literal word `today` (case-insensitive). Only editable if the task has no incomplete dependencies — otherwise you get "Cannot edit Start Date: dependencies are not all finished." Setting a manual start date clears any dependencies.
+- **End Date**: the Date Picker, or its raw text mode with the configured `date_format` or `today` — this recomputes the task's *duration* to match, rather than being stored directly.
 - **Link** (Task Modal only): free-form URI text, trimmed of surrounding whitespace; empty or whitespace-only clears it. No URI scheme validation is performed, and the app does not open links.
 - **Comment** (Task Modal only): free-form multi-line text stored verbatim; empty or whitespace-only clears it. `Alt+Enter` or `Ctrl+J` inserts a newline, while plain `Enter` commits and `Esc` cancels.
 
@@ -86,7 +118,7 @@ preserving explicit line breaks.
 |---|---|
 | `o` | Open the Task Modal when the task table is focused and a task is selected |
 | `j`/`k`, `↓`/`↑` | Move between editable fields (stops at the first/last; read-only rows are skipped) |
-| `Enter` | Edit the selected field, then `Enter` again to commit |
+| `Enter` | Open the Date Picker on date fields, or edit the selected text field, then `Enter` again to commit |
 | `Alt+Enter` / `Ctrl+J` | Insert a newline while editing Comment (ignored in other fields) |
 | `PgUp` / `PgDn` | Scroll the Comment area when Comment is selected in normal mode |
 | `Esc` | Cancel the current field edit; otherwise close the modal |
@@ -107,7 +139,7 @@ visible (Link and Comment have no table column, so closing from either selects N
 
 | Key | Interaction |
 |---|---|
-| `t` | Jump the visible calendar window to today |
+| `t` | Jump the visible Timeline Window to today |
 | `H` | Scroll the timeline one day earlier |
 | `L` | Scroll the timeline one day later |
 | `O` | Toggle highlight mode between **Today** (highlights tasks active today) and **Urgent** (colors tasks yellow→orange the further behind schedule they are) |
@@ -121,7 +153,7 @@ are marked in the header.
 
 `T` opens the Todo Modal, which overlays the task view. While it is open it captures
 all keyboard input: the project/task view cannot be navigated or edited, and global
-shortcuts (`Ctrl+s`, undo/redo, `?`, `\`, `Tab`/`Shift+Tab`, project/task/calendar
+shortcuts (`Ctrl+s`, undo/redo, `?`, `\`, `Tab`/`Shift+Tab`, project/task/timeline
 keys, and `+`) are ignored. Only the bindings below plus `Ctrl+f` are active; `q`
 closes the modal rather than quitting the app.
 

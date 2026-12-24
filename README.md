@@ -70,10 +70,10 @@ Press `?` in the application to see the full help screen.
 | `q` | Close the Todo Modal (does not quit the app) |
 | `Ctrl+f` | Push todo list to phone (ntfy) |
 
-### Calendar
+### Timeline
 | Key | Action |
 |-----|--------|
-| `H/L` | Move calendar left/right |
+| `H/L` | Move timeline left/right |
 | `t` | Jump to today |
 | `O` | Toggle highlight mode (today/urgent) |
 
@@ -106,6 +106,7 @@ compact_timeline = false
 show_archived = false
 theme = "dark"
 date_format = "%m/%d/%Y"
+week_start = "monday"
 
 [column_visibility]
 assigned_to = true
@@ -116,7 +117,7 @@ progress = true
 dependencies = true
 ```
 
-Only `projects_file` is required; the other keys are optional and default to the values shown. `theme` accepts `"dark"` or `"light"` and assumes your terminal background matches the chosen theme. `date_format` is a `chrono` strftime pattern that must include a year specifier (`%Y` or `%y`) and describe a complete date; it controls both how dates are displayed and how they are entered in date fields. The config file is hand-edited (missing config is created with defaults). Project and todo data live in the file pointed to by `projects_file`, defaulting to `~/.config/gantt-cli/projects.json`.
+Only `projects_file` is required; the other keys are optional and default to the values shown. `theme` accepts `"dark"` or `"light"` and assumes your terminal background matches the chosen theme. `date_format` is a `chrono` strftime pattern that must include a year specifier (`%Y` or `%y`) and describe a complete date; it controls both how dates are displayed and how they are entered in date fields. `week_start` chooses the first weekday in the Date Picker grid: `"monday"` (default), `"sunday"`, or `"saturday"` (case-insensitive). Pressing `Enter` on a date field opens the Date Picker (`hjkl` day/week, `H/L` month, `K/J` year, `t` today, `Enter` pick, `i`/`Tab` text mode, `Esc`/`q` cancel). The config file is hand-edited (missing config is created with defaults). Project and todo data live in the file pointed to by `projects_file`, defaulting to `~/.config/gantt-cli/projects.json`.
 
 ## Roadmap
 - [ ] Enable cloud backup and sync

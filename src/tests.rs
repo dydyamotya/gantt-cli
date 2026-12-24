@@ -604,6 +604,9 @@ fn task_modal_start_date_respects_incomplete_dependencies() {
 
     app.get_current_project_mut().tasks[0].progress = 100;
     key(&mut app, KeyCode::Enter);
+    assert!(app.date_picker.is_some());
+    assert_eq!(app.input_mode, InputMode::Normal);
+    key(&mut app, KeyCode::Char('i'));
     assert_eq!(app.input_mode, InputMode::Editing);
     assert_eq!(app.input_buffer, "");
     app.input_buffer = "12/31/2027".into();
@@ -656,6 +659,8 @@ fn task_modal_edits_name_progress_dependencies_and_end_date() {
     }
     assert_eq!(app.task_modal_field, TaskField::EndDate);
     key(&mut app, KeyCode::Enter);
+    assert!(app.date_picker.is_some());
+    key(&mut app, KeyCode::Char('i'));
     app.input_buffer = "10/23/2026".into();
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.get_current_project().tasks[1].duration, 4);
@@ -921,6 +926,7 @@ fn theme_config_defaults_to_dark_and_rejects_unknown_values() {
     let default: AppConfigRaw = toml_edit::de::from_str("projects_file = \"/tmp/projects.json\"\n").unwrap();
     assert_eq!(default.theme, Theme::Dark);
     assert_eq!(default.date_format, DEFAULT_DATE_FORMAT);
+    assert_eq!(default.week_start, WeekStart::Monday);
     let light: AppConfigRaw = toml_edit::de::from_str(
         "projects_file = \"/tmp/projects.json\"\ntheme = \"light\"\ndate_format = \"%Y-%m-%d\"\n",
     ).unwrap();
@@ -941,9 +947,11 @@ fn missing_theme_is_written_on_save_while_preserving_comments() {
     assert!(saved.contains("# keep this comment"));
     assert!(saved.contains("theme = \"dark\""));
     assert!(saved.contains("date_format = \"%m/%d/%Y\""));
+    assert!(saved.contains("week_start = \"monday\""));
     let raw: AppConfigRaw = toml_edit::de::from_str(&saved).unwrap();
     assert_eq!(raw.theme, Theme::Dark);
     assert_eq!(raw.date_format, DEFAULT_DATE_FORMAT);
+    assert_eq!(raw.week_start, WeekStart::Monday);
 }
 
 #[test]
@@ -1270,4 +1278,361 @@ fn task_modal_comment_scrolls_and_follows_end_while_editing() {
     let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
     assert!(rendered.contains("line 30"));
     assert!(!rendered.contains("line 01"));
+}
+
+#[test]
+fn week_start_config_is_case_insensitive_validated_and_preserved() {
+    let parse = |week_start: &str| -> Result<AppConfigRaw, _> {
+        toml_edit::de::from_str(&format!(
+            "projects_file = \"/tmp/projects.json\"\nweek_start = \"{week_start}\"\n"
+        ))
+    };
+    assert_eq!(parse("monday").unwrap().week_start, WeekStart::Monday);
+    assert_eq!(parse("SUNDAY").unwrap().week_start, WeekStart::Sunday);
+    assert_eq!(parse("Saturday").unwrap().week_start, WeekStart::Saturday);
+    for bad in ["mon", "sun", "friday", "1"] {
+        assert!(parse(bad).is_err(), "expected week_start {bad:?} to be rejected");
+    }
+
+    let file = TestData::new();
+    fs::write(
+        file.config_path(),
+        "# keep me\nprojects_file = \"/tmp/projects.json\"\nweek_start = \"sunday\"\n# and me\n",
+    ).unwrap();
+    let mut config = AppConfig::default_with_projects(PathBuf::from("/tmp/projects.json"));
+    config.week_start = WeekStart::Sunday;
+    config.compact_timeline = true;
+    save_config_preserving_edits(&file.config_path(), &config).unwrap();
+    let saved = fs::read_to_string(file.config_path()).unwrap();
+    assert!(saved.contains("# keep me"));
+    assert!(saved.contains("# and me"));
+    assert!(saved.contains("week_start = \"sunday\""));
+    assert!(saved.contains("compact_timeline = true"));
+    let raw: AppConfigRaw = toml_edit::de::from_str(&saved).unwrap();
+    assert_eq!(raw.week_start, WeekStart::Sunday);
+}
+
+#[test]
+fn date_picker_navigation_moves_days_weeks_months_years_and_today() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    let leap_day = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
+    app.get_current_project_mut().project_start_date = leap_day;
+    app.recalculate_schedule();
+    app.focus_area = FocusArea::Project(ProjectField::StartDate);
+    key(&mut app, KeyCode::Enter);
+    let highlighted = |app: &App| app.date_picker.unwrap().highlighted;
+    assert_eq!(highlighted(&app), leap_day);
+
+    key(&mut app, KeyCode::Char('h'));
+    assert_eq!(highlighted(&app), NaiveDate::from_ymd_opt(2024, 2, 28).unwrap());
+    key(&mut app, KeyCode::Right);
+    assert_eq!(highlighted(&app), leap_day);
+    key(&mut app, KeyCode::Char('k'));
+    assert_eq!(highlighted(&app), NaiveDate::from_ymd_opt(2024, 2, 22).unwrap());
+    key(&mut app, KeyCode::Down);
+    assert_eq!(highlighted(&app), leap_day);
+    key(&mut app, KeyCode::Up);
+    assert_eq!(highlighted(&app), NaiveDate::from_ymd_opt(2024, 2, 22).unwrap());
+    key(&mut app, KeyCode::Char('j'));
+    assert_eq!(highlighted(&app), leap_day);
+
+    key(&mut app, KeyCode::Char('J'));
+    assert_eq!(highlighted(&app), NaiveDate::from_ymd_opt(2025, 2, 28).unwrap());
+    key(&mut app, KeyCode::Char('K'));
+    assert_eq!(highlighted(&app), NaiveDate::from_ymd_opt(2024, 2, 28).unwrap());
+
+    app.date_picker.as_mut().unwrap().highlighted = NaiveDate::from_ymd_opt(2024, 12, 31).unwrap();
+    key(&mut app, KeyCode::Char('L'));
+    assert_eq!(highlighted(&app), NaiveDate::from_ymd_opt(2025, 1, 31).unwrap());
+    key(&mut app, KeyCode::Char('H'));
+    assert_eq!(highlighted(&app), NaiveDate::from_ymd_opt(2024, 12, 31).unwrap());
+    key(&mut app, KeyCode::Char('l'));
+    assert_eq!(highlighted(&app), NaiveDate::from_ymd_opt(2025, 1, 1).unwrap());
+    key(&mut app, KeyCode::Char('H'));
+    assert_eq!(highlighted(&app), NaiveDate::from_ymd_opt(2024, 12, 1).unwrap());
+
+    key(&mut app, KeyCode::Char('t'));
+    assert_eq!(highlighted(&app), Local::now().date_naive());
+}
+
+#[test]
+fn date_picker_grid_respects_week_start() {
+    let saturday = NaiveDate::from_ymd_opt(2026, 10, 17).unwrap();
+    for (week_start, expected_first, expected_header) in [
+        (WeekStart::Monday, Weekday::Mon, " Mo Tu We Th Fr Sa Su"),
+        (WeekStart::Sunday, Weekday::Sun, " Su Mo Tu We Th Fr Sa"),
+        (WeekStart::Saturday, Weekday::Sat, " Sa Su Mo Tu We Th Fr"),
+    ] {
+        let grid = date_picker_grid(saturday, week_start);
+        assert_eq!(grid.len(), 7);
+        assert!(grid.iter().all(|week| week.len() == 7));
+        assert_eq!(grid[0][0].weekday(), expected_first);
+        assert_eq!(grid[1][0], add_days(grid[0][0], 7).unwrap());
+        assert_eq!(grid[6][6], add_days(grid[0][0], 48).unwrap());
+        let centered_column = (saturday.weekday().num_days_from_monday() as i64 + 7 - week_start.monday_offset()) % 7;
+        assert_eq!(grid[3][centered_column as usize], saturday);
+        let header: String = week_start.weekday_headers().iter().map(|h| format!(" {}", h)).collect();
+        assert_eq!(header, expected_header);
+    }
+    let grid = date_picker_grid(saturday, WeekStart::Monday);
+    assert_eq!(grid[0][0], NaiveDate::from_ymd_opt(2026, 9, 21).unwrap());
+    assert_eq!(grid[3][5], saturday);
+    assert_eq!(grid[3][6], NaiveDate::from_ymd_opt(2026, 10, 18).unwrap());
+}
+
+#[test]
+fn date_picker_initial_highlight_matches_each_date_field() {
+    let mut app = app(vec![task(1, None, &[], 3), task(2, None, &[], 2)]);
+    let project_start = NaiveDate::from_ymd_opt(2026, 10, 17).unwrap();
+    let project_end = NaiveDate::from_ymd_opt(2026, 11, 5).unwrap();
+    let manual_start = NaiveDate::from_ymd_opt(2026, 10, 20).unwrap();
+    {
+        let project = app.get_current_project_mut();
+        project.project_start_date = project_start;
+        project.project_end_date = Some(project_end);
+        project.tasks[0].manual_start_date = Some(manual_start);
+    }
+    app.recalculate_schedule();
+    app.table_state.select(Some(0));
+
+    assert_eq!(initial_date_picker_date(&app, DatePickerTarget::Project(ProjectField::StartDate)), project_start);
+    assert_eq!(initial_date_picker_date(&app, DatePickerTarget::Project(ProjectField::EndDate)), project_end);
+    assert_eq!(initial_date_picker_date(&app, DatePickerTarget::Task(TaskField::StartDate)), manual_start);
+    assert_eq!(
+        initial_date_picker_date(&app, DatePickerTarget::Task(TaskField::EndDate)),
+        app.get_current_project().tasks[0].end_date.unwrap()
+    );
+
+    app.get_current_project_mut().project_end_date = None;
+    app.table_state.select(Some(1));
+    assert_eq!(initial_date_picker_date(&app, DatePickerTarget::Project(ProjectField::EndDate)), project_start);
+    assert_eq!(initial_date_picker_date(&app, DatePickerTarget::Task(TaskField::StartDate)), project_start);
+    assert_eq!(
+        initial_date_picker_date(&app, DatePickerTarget::Task(TaskField::EndDate)),
+        app.get_current_project().tasks[1].end_date.unwrap()
+    );
+}
+
+#[test]
+fn date_picker_commit_cancel_unchanged_and_undo() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.focus_area = FocusArea::Project(ProjectField::StartDate);
+    let original = app.get_current_project().project_start_date;
+
+    key(&mut app, KeyCode::Enter);
+    assert!(app.date_picker.is_some());
+    assert_eq!(app.input_mode, InputMode::Normal);
+    key(&mut app, KeyCode::Char('l'));
+    key(&mut app, KeyCode::Enter);
+    assert!(app.date_picker.is_none());
+    assert_eq!(app.input_mode, InputMode::Normal);
+    let moved = add_days(original, 1).unwrap();
+    assert_eq!(app.get_current_project().project_start_date, moved);
+    assert_eq!(app.get_current_project().tasks[0].start_date, Some(moved));
+    assert_eq!(app.history.len(), 1);
+    assert!(app.is_dirty);
+
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    assert!(app.date_picker.is_none());
+    assert_eq!(app.get_current_project().project_start_date, moved);
+    assert_eq!(app.history.len(), 1);
+
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('l'));
+    key(&mut app, KeyCode::Esc);
+    assert!(app.date_picker.is_none());
+    assert_eq!(app.get_current_project().project_start_date, moved);
+    assert_eq!(app.history.len(), 1);
+
+    key(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.get_current_project().project_start_date, original);
+    assert_eq!(app.get_current_project().tasks[0].start_date, Some(original));
+}
+
+#[test]
+fn date_picker_validation_failures_stay_open_without_mutating() {
+    {
+        let mut app = app(vec![task(1, None, &[], 3)]);
+        app.focus_area = FocusArea::Tasks;
+        app.table_state.select(Some(0));
+        app.selected_task_field = TaskField::EndDate;
+        key(&mut app, KeyCode::Enter);
+        assert!(app.date_picker.is_some());
+        for _ in 0..5 {
+            key(&mut app, KeyCode::Char('h'));
+        }
+        key(&mut app, KeyCode::Enter);
+        assert!(app.date_picker.is_some());
+        assert_eq!(app.input_mode, InputMode::Normal);
+        assert_eq!(app.get_current_project().tasks[0].duration, 3);
+        assert_eq!(app.history.len(), 0);
+        assert!(!app.is_dirty);
+        assert_eq!(app.status_message, "End date must be on or after start date.");
+        key(&mut app, KeyCode::Esc);
+        assert!(app.date_picker.is_none());
+    }
+
+    let mut blocked = app(vec![task(1, None, &[], 2), task(2, None, &[1], 1)]);
+    blocked.focus_area = FocusArea::Tasks;
+    blocked.table_state.select(Some(1));
+    blocked.selected_task_field = TaskField::StartDate;
+    key(&mut blocked, KeyCode::Enter);
+    assert!(blocked.date_picker.is_none());
+    assert_eq!(blocked.status_message, "Cannot edit Start Date: dependencies are not all finished.");
+}
+
+#[test]
+fn date_picker_clear_commits_only_where_empty_is_valid() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.get_current_project_mut().tasks[0].manual_start_date = Some(date());
+    app.recalculate_schedule();
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::StartDate;
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Backspace);
+    assert!(app.date_picker.is_none());
+    assert_eq!(app.get_current_project().tasks[0].manual_start_date, None);
+    assert_eq!(app.history.len(), 1);
+    assert!(app.is_dirty);
+
+    app.get_current_project_mut().project_end_date = Some(date());
+    app.focus_area = FocusArea::Project(ProjectField::EndDate);
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Delete);
+    assert!(app.date_picker.is_none());
+    assert_eq!(app.get_current_project().project_end_date, None);
+    assert_eq!(app.history.len(), 2);
+
+    app.focus_area = FocusArea::Project(ProjectField::StartDate);
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Backspace);
+    assert!(app.date_picker.is_some());
+    assert!(app.status_message.contains("Invalid date"));
+    assert_eq!(app.get_current_project().project_start_date, date());
+    assert_eq!(app.history.len(), 2);
+    key(&mut app, KeyCode::Esc);
+
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::EndDate;
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Backspace);
+    assert!(app.date_picker.is_some());
+    assert!(app.status_message.contains("Invalid date"));
+    assert_eq!(app.get_current_project().tasks[0].duration, 3);
+    assert_eq!(app.history.len(), 2);
+    key(&mut app, KeyCode::Esc);
+}
+
+#[test]
+fn date_picker_text_mode_backs_out_and_commits_through_validation() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.focus_area = FocusArea::Project(ProjectField::StartDate);
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('i'));
+    assert_eq!(app.input_mode, InputMode::Editing);
+    assert_eq!(app.input_buffer, format_date_input(date(), DEFAULT_DATE_FORMAT));
+    app.input_buffer = "12/31/2027".into();
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert!(app.date_picker.is_some());
+    assert_eq!(app.get_current_project().project_start_date, date());
+    assert!(app.input_buffer.is_empty());
+
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    app.input_buffer = "bogus".into();
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    assert!(app.date_picker.is_some());
+    assert!(app.status_message.contains("Invalid date"));
+    assert_eq!(app.get_current_project().project_start_date, date());
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    key(&mut app, KeyCode::Char('i'));
+    app.input_buffer = "TODAY".into();
+    key(&mut app, KeyCode::Enter);
+    assert!(app.date_picker.is_none());
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert_eq!(app.get_current_project().project_start_date, Local::now().date_naive());
+    assert_eq!(app.history.len(), 1);
+
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('i'));
+    assert_eq!(app.input_mode, InputMode::Editing);
+    key(&mut app, KeyCode::Char('i'));
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert!(app.date_picker.is_some());
+    key(&mut app, KeyCode::Esc);
+    assert!(app.date_picker.is_none());
+}
+
+#[test]
+fn date_picker_inside_task_modal_returns_to_the_modal_field() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Name;
+    key(&mut app, KeyCode::Char('o'));
+    key(&mut app, KeyCode::Char('j'));
+    key(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.task_modal_field, TaskField::StartDate);
+
+    key(&mut app, KeyCode::Enter);
+    assert!(app.date_picker.is_some());
+    assert!(app.task_modal_open);
+    key(&mut app, KeyCode::Char('l'));
+    key(&mut app, KeyCode::Enter);
+    assert!(app.date_picker.is_none());
+    assert!(app.task_modal_open);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert_eq!(app.task_modal_field, TaskField::StartDate);
+    let picked = add_days(date(), 1).unwrap();
+    assert_eq!(app.get_current_project().tasks[0].manual_start_date, Some(picked));
+    assert_eq!(app.history.len(), 1);
+
+    key(&mut app, KeyCode::Enter);
+    assert!(app.date_picker.is_some());
+    key(&mut app, KeyCode::Char('l'));
+    key(&mut app, KeyCode::Esc);
+    assert!(app.date_picker.is_none());
+    assert!(app.task_modal_open);
+    assert_eq!(app.task_modal_field, TaskField::StartDate);
+    assert_eq!(app.get_current_project().tasks[0].manual_start_date, Some(picked));
+    assert_eq!(app.history.len(), 1);
+}
+
+#[test]
+fn date_picker_renders_grid_selection_and_text_mode_in_both_themes() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let mut app = app(vec![task(1, None, &[], 3)]);
+        app.config.theme = theme;
+        app.focus_area = FocusArea::Project(ProjectField::StartDate);
+        key(&mut app, KeyCode::Enter);
+        assert!(app.date_picker.is_some());
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+        let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+        assert!(rendered.contains("Date Picker"));
+        assert!(rendered.contains("October 2026"));
+        assert!(rendered.contains("Mo Tu We Th Fr Sa Su"));
+        assert!(rendered.contains("Selected: 10/17/2026"));
+        assert!(rendered.contains("hjkl: day  H/L: month  K/J: year"));
+
+        key(&mut app, KeyCode::Char('i'));
+        app.input_buffer = "10/20/2026".into();
+        terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+        let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+        assert!(rendered.contains("Value: 10/20/2026_"));
+    }
+}
+
+#[test]
+fn today_refreshes_from_local_time_on_event_dispatch() {
+    let mut app = app(vec![]);
+    app.today = date();
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.today, Local::now().date_naive());
 }

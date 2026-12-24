@@ -1,5 +1,5 @@
 use chrono::format::{Item as FormatItem, Numeric, StrftimeItems};
-use chrono::{Datelike, Duration, Local, NaiveDate, Weekday};
+use chrono::{Datelike, Duration, Local, Months, NaiveDate, Weekday};
 use crossterm::{
     event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -160,6 +160,65 @@ impl Theme {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WeekStart {
+    Monday,
+    Sunday,
+    Saturday,
+}
+
+impl Default for WeekStart {
+    fn default() -> Self {
+        WeekStart::Monday
+    }
+}
+
+impl WeekStart {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value.to_ascii_lowercase().as_str() {
+            "monday" => Ok(WeekStart::Monday),
+            "sunday" => Ok(WeekStart::Sunday),
+            "saturday" => Ok(WeekStart::Saturday),
+            _ => Err("expected one of: monday, sunday, saturday".to_string()),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            WeekStart::Monday => "monday",
+            WeekStart::Sunday => "sunday",
+            WeekStart::Saturday => "saturday",
+        }
+    }
+
+    fn monday_offset(self) -> i64 {
+        match self {
+            WeekStart::Monday => 0,
+            WeekStart::Sunday => 6,
+            WeekStart::Saturday => 5,
+        }
+    }
+
+    fn weekday_headers(self) -> [&'static str; 7] {
+        match self {
+            WeekStart::Monday => ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
+            WeekStart::Sunday => ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
+            WeekStart::Saturday => ["Sa", "Su", "Mo", "Tu", "We", "Th", "Fr"],
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WeekStart {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        WeekStart::parse(&value)
+            .map_err(|error| serde::de::Error::custom(format!("invalid `week_start` {:?}: {}", value, error)))
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Palette {
     warm_accent: Color,
@@ -270,6 +329,7 @@ struct AppConfig {
     show_archived: bool,
     theme: Theme,
     date_format: String,
+    week_start: WeekStart,
     column_visibility: ColumnVisibility,
 }
 
@@ -286,6 +346,8 @@ struct AppConfigRaw {
     theme: Theme,
     #[serde(default = "default_date_format")]
     date_format: String,
+    #[serde(default)]
+    week_start: WeekStart,
     #[serde(default)]
     column_visibility: ColumnVisibility,
 }
@@ -343,6 +405,19 @@ enum FocusArea {
     Tasks,
 }
 
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum DatePickerTarget {
+    Project(ProjectField),
+    Task(TaskField),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DatePickerState {
+    target: DatePickerTarget,
+    highlighted: NaiveDate,
+    text_editing: bool,
+}
+
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum HighlightMode {
     Today,
@@ -387,6 +462,7 @@ struct App {
     todo_subtask_index: Option<usize>,
     column_config_open: bool,
     column_config_selected: usize,
+    date_picker: Option<DatePickerState>,
     file_snapshot: Option<Vec<u8>>,
     save_conflict_pending: bool,
 }
@@ -438,6 +514,7 @@ impl AppConfig {
             show_archived: false,
             theme: Theme::Dark,
             date_format: default_date_format(),
+            week_start: WeekStart::default(),
             column_visibility: ColumnVisibility::default(),
         }
     }
@@ -479,6 +556,7 @@ fn load_or_create_config() -> Result<(PathBuf, AppConfig), String> {
             show_archived: raw.show_archived,
             theme: raw.theme,
             date_format: raw.date_format,
+            week_start: raw.week_start,
             column_visibility: raw.column_visibility,
         };
         Ok((config_path, config))
@@ -551,6 +629,7 @@ fn apply_config_to_document(doc: &mut DocumentMut, config: &AppConfig) {
     set_bool_if_changed(root, "show_archived", config.show_archived);
     set_string_if_changed(root, "theme", config.theme.as_str());
     set_string_if_changed(root, "date_format", &config.date_format);
+    set_string_if_changed(root, "week_start", config.week_start.as_str());
     match &config.ntfy_topic {
         Some(topic) => set_string_if_changed(root, "ntfy_topic", topic),
         None => {
@@ -654,6 +733,7 @@ impl App {
             todo_subtask_index: None,
             column_config_open: false,
             column_config_selected: 0,
+            date_picker: None,
             file_snapshot: None,
             save_conflict_pending: false,
         }
@@ -1835,7 +1915,16 @@ fn handle_events(app: &mut App) -> io::Result<()> {
 
 fn dispatch_event(app: &mut App, ev: Event) {
     if let Event::Key(key) = ev {
+        app.today = Local::now().date_naive();
         if key.kind == KeyEventKind::Press {
+            if app.date_picker.is_some() {
+                match app.input_mode {
+                    InputMode::Normal => handle_date_picker_normal(app, key),
+                    InputMode::Editing => handle_date_picker_editing(app, key),
+                }
+                app.normalize_selection();
+                return;
+            }
             match app.input_mode {
                 InputMode::Normal => handle_normal_mode(app, key),
                 InputMode::Editing => handle_editing_mode(app, key),
@@ -2074,12 +2163,12 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
         KeyCode::Char('H') => {
             let day_offset = app.get_current_project().day_offset.saturating_sub(1);
             app.get_current_project_mut().day_offset = day_offset;
-            app.status_message = "Moved calendar left by 1 day.".to_string();
+            app.status_message = "Moved timeline left by 1 day.".to_string();
         }
         KeyCode::Char('L') => {
             let day_offset = app.get_current_project().day_offset.saturating_add(1);
             app.get_current_project_mut().day_offset = day_offset;
-            app.status_message = "Moved calendar right by 1 day.".to_string();
+            app.status_message = "Moved timeline right by 1 day.".to_string();
         }
         KeyCode::Char('T') => app.toggle_todo_list(),
         KeyCode::Char('o') => app.open_task_modal(),
@@ -2106,15 +2195,29 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
         KeyCode::Char('X') => app.archive_current_project(),
         KeyCode::Enter => {
             match app.focus_area {
-                FocusArea::Project(_) => {
-                    app.input_mode = InputMode::Editing;
-                    load_buffer_for_editing(app);
+                FocusArea::Project(field) => {
+                    match field {
+                        ProjectField::Name => {
+                            app.input_mode = InputMode::Editing;
+                            load_buffer_for_editing(app);
+                        }
+                        ProjectField::StartDate | ProjectField::EndDate => {
+                            open_date_picker(app, DatePickerTarget::Project(field));
+                        }
+                    }
                 }
                 FocusArea::Tasks => {
                     if let Some(selected_index) = app.table_state.selected() {
                         if task_field_is_editable(app, selected_index, app.selected_task_field) {
-                            app.input_mode = InputMode::Editing;
-                            load_buffer_for_editing(app);
+                            match app.selected_task_field {
+                                TaskField::StartDate | TaskField::EndDate => {
+                                    open_date_picker(app, DatePickerTarget::Task(app.selected_task_field));
+                                }
+                                _ => {
+                                    app.input_mode = InputMode::Editing;
+                                    load_buffer_for_editing(app);
+                                }
+                            }
                         } else {
                             app.status_message = "Cannot edit Start Date: dependencies are not all finished.".to_string();
                         }
@@ -2123,6 +2226,170 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
             }
         }
         _ => {}
+    }
+}
+
+fn handle_date_picker_normal(app: &mut App, key: KeyEvent) {
+    let Some(mut picker) = app.date_picker else { return; };
+    if key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
+        return;
+    }
+    match key.code {
+        KeyCode::Char('h') | KeyCode::Left => {
+            picker.highlighted = add_days(picker.highlighted, -1).unwrap_or(picker.highlighted);
+        }
+        KeyCode::Char('l') | KeyCode::Right => {
+            picker.highlighted = add_days(picker.highlighted, 1).unwrap_or(picker.highlighted);
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            picker.highlighted = add_days(picker.highlighted, -7).unwrap_or(picker.highlighted);
+        }
+        KeyCode::Char('j') | KeyCode::Down => {
+            picker.highlighted = add_days(picker.highlighted, 7).unwrap_or(picker.highlighted);
+        }
+        KeyCode::Char('H') => {
+            picker.highlighted = picker.highlighted.checked_sub_months(Months::new(1)).unwrap_or(picker.highlighted);
+        }
+        KeyCode::Char('L') => {
+            picker.highlighted = picker.highlighted.checked_add_months(Months::new(1)).unwrap_or(picker.highlighted);
+        }
+        KeyCode::Char('K') => {
+            picker.highlighted = picker.highlighted.checked_sub_months(Months::new(12)).unwrap_or(picker.highlighted);
+        }
+        KeyCode::Char('J') => {
+            picker.highlighted = picker.highlighted.checked_add_months(Months::new(12)).unwrap_or(picker.highlighted);
+        }
+        KeyCode::Char('t') => picker.highlighted = app.today,
+        KeyCode::Char('i') | KeyCode::Tab => {
+            picker.text_editing = true;
+            app.date_picker = Some(picker);
+            app.input_mode = InputMode::Editing;
+            load_buffer_for_editing(app);
+            return;
+        }
+        KeyCode::Enter => {
+            let picked = picker.highlighted;
+            app.date_picker = Some(picker);
+            match apply_date_picker_input(app, &format_date_input(picked, &app.config.date_format.clone())) {
+                FieldSaveResult::Invalid => {}
+                _ => close_date_picker(app),
+            }
+            return;
+        }
+        KeyCode::Backspace | KeyCode::Delete => {
+            app.date_picker = Some(picker);
+            match apply_date_picker_input(app, "") {
+                FieldSaveResult::Invalid => {}
+                _ => close_date_picker(app),
+            }
+            return;
+        }
+        KeyCode::Esc | KeyCode::Char('q') => {
+            close_date_picker(app);
+            return;
+        }
+        _ => {}
+    }
+    app.date_picker = Some(picker);
+}
+
+fn handle_date_picker_editing(app: &mut App, key: KeyEvent) {
+    if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('w') {
+        let buffer = &mut app.input_buffer;
+        let last_word_start = buffer.trim_end_matches(|c: char| c.is_whitespace())
+            .rfind(|c: char| c.is_whitespace())
+            .map_or(0, |i| i + 1);
+        buffer.truncate(last_word_start);
+        return;
+    }
+    match key.code {
+        KeyCode::Tab => leave_date_picker_text_mode(app),
+        KeyCode::Char('i') if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT => {
+            leave_date_picker_text_mode(app);
+        }
+        KeyCode::Enter => {
+            let input = app.input_buffer.clone();
+            match apply_date_picker_input(app, &input) {
+                FieldSaveResult::Invalid => {}
+                _ => close_date_picker(app),
+            }
+        }
+        KeyCode::Esc => leave_date_picker_text_mode(app),
+        KeyCode::Char(c) if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT => {
+            app.input_buffer.push(c);
+        }
+        KeyCode::Backspace => { app.input_buffer.pop(); }
+        _ => {}
+    }
+}
+
+fn leave_date_picker_text_mode(app: &mut App) {
+    app.input_buffer.clear();
+    app.input_mode = InputMode::Normal;
+    if let Some(picker) = app.date_picker.as_mut() {
+        picker.text_editing = false;
+    }
+}
+
+fn close_date_picker(app: &mut App) {
+    app.date_picker = None;
+    app.input_mode = InputMode::Normal;
+    app.input_buffer.clear();
+}
+
+fn open_date_picker(app: &mut App, target: DatePickerTarget) {
+    let highlighted = initial_date_picker_date(app, target);
+    app.input_buffer.clear();
+    app.input_mode = InputMode::Normal;
+    app.date_picker = Some(DatePickerState { target, highlighted, text_editing: false });
+}
+
+fn initial_date_picker_date(app: &App, target: DatePickerTarget) -> NaiveDate {
+    let project = app.get_current_project();
+    match target {
+        DatePickerTarget::Project(ProjectField::StartDate) => project.project_start_date,
+        DatePickerTarget::Project(ProjectField::EndDate) => {
+            project.project_end_date.unwrap_or(project.project_start_date)
+        }
+        DatePickerTarget::Task(field) => {
+            let task = app.table_state.selected().and_then(|index| project.tasks.get(index));
+            match (field, task) {
+                (TaskField::StartDate, Some(task)) => task.manual_start_date.or(task.start_date).unwrap_or(app.today),
+                (TaskField::EndDate, Some(task)) => task.end_date.or(task.start_date).unwrap_or(app.today),
+                _ => app.today,
+            }
+        }
+        DatePickerTarget::Project(ProjectField::Name) => app.today,
+    }
+}
+
+fn date_picker_grid(highlighted: NaiveDate, week_start: WeekStart) -> Vec<Vec<NaiveDate>> {
+    let leading = (highlighted.weekday().num_days_from_monday() as i64 + 7 - week_start.monday_offset()) % 7;
+    let start = add_days(highlighted, -(leading + 21)).unwrap_or(highlighted);
+    (0..7)
+        .map(|week| {
+            (0..7)
+                .map(|day| add_days(start, week * 7 + day).unwrap_or(start))
+                .collect()
+        })
+        .collect()
+}
+
+fn month_name(month: u32) -> &'static str {
+    match month {
+        1 => "January",
+        2 => "February",
+        3 => "March",
+        4 => "April",
+        5 => "May",
+        6 => "June",
+        7 => "July",
+        8 => "August",
+        9 => "September",
+        10 => "October",
+        11 => "November",
+        12 => "December",
+        _ => "",
     }
 }
 
@@ -2324,8 +2591,15 @@ fn handle_task_modal_normal(app: &mut App, key: KeyEvent) {
                     app.status_message = "Cannot edit Start Date: dependencies are not all finished.".to_string();
                     return;
                 }
-                app.input_mode = InputMode::Editing;
-                load_buffer_for_editing(app);
+                match field {
+                    TaskField::StartDate | TaskField::EndDate => {
+                        open_date_picker(app, DatePickerTarget::Task(field));
+                    }
+                    _ => {
+                        app.input_mode = InputMode::Editing;
+                        load_buffer_for_editing(app);
+                    }
+                }
             }
         }
         _ => {}
@@ -2364,7 +2638,7 @@ fn handle_task_modal_editing(app: &mut App, key: KeyEvent) {
             let snapshot_deleted = app.deleted_projects.clone();
             let snapshot_config = app.config.clone();
             match apply_task_field_input(app, index, field, &value) {
-                TaskFieldSaveResult::Changed => {
+                FieldSaveResult::Changed => {
                     app.history.push(HistoryState {
                         all_projects: snapshot_projects,
                         deleted_projects: snapshot_deleted,
@@ -2376,11 +2650,11 @@ fn handle_task_modal_editing(app: &mut App, key: KeyEvent) {
                     app.input_buffer.clear();
                     app.recalculate_schedule();
                 }
-                TaskFieldSaveResult::Unchanged => {
+                FieldSaveResult::Unchanged => {
                     app.input_mode = InputMode::Normal;
                     app.input_buffer.clear();
                 }
-                TaskFieldSaveResult::Invalid => {
+                FieldSaveResult::Invalid => {
                     // Stay in editing mode so the user can correct the value.
                 }
             }
@@ -2656,13 +2930,100 @@ fn load_buffer_for_editing(app: &mut App) {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum TaskFieldSaveResult {
+enum FieldSaveResult {
     Invalid,
     Unchanged,
     Changed,
 }
 
-fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: &str) -> TaskFieldSaveResult {
+fn apply_project_date_input(app: &mut App, field: ProjectField, input: &str) -> FieldSaveResult {
+    let date_format = app.config.date_format.clone();
+    let invalid_date_message = format!("Invalid date. Expected format {} or 'today'.", date_format);
+    match field {
+        ProjectField::StartDate => {
+            let Some(date) = parse_date_input(input, &date_format) else {
+                app.status_message = invalid_date_message;
+                return FieldSaveResult::Invalid;
+            };
+            let project = app.get_current_project_mut();
+            if project.project_start_date == date {
+                FieldSaveResult::Unchanged
+            } else {
+                project.project_start_date = date;
+                FieldSaveResult::Changed
+            }
+        }
+        ProjectField::EndDate => {
+            if input.is_empty() {
+                let project = app.get_current_project_mut();
+                if project.project_end_date.is_none() {
+                    FieldSaveResult::Unchanged
+                } else {
+                    project.project_end_date = None;
+                    FieldSaveResult::Changed
+                }
+            } else if let Some(date) = parse_date_input(input, &date_format) {
+                let project = app.get_current_project_mut();
+                if project.project_end_date == Some(date) {
+                    FieldSaveResult::Unchanged
+                } else {
+                    project.project_end_date = Some(date);
+                    FieldSaveResult::Changed
+                }
+            } else {
+                app.status_message = invalid_date_message;
+                FieldSaveResult::Invalid
+            }
+        }
+        ProjectField::Name => FieldSaveResult::Unchanged,
+    }
+}
+
+fn apply_date_picker_input(app: &mut App, input: &str) -> FieldSaveResult {
+    let Some(picker) = app.date_picker else {
+        return FieldSaveResult::Invalid;
+    };
+    let target = picker.target;
+    if let DatePickerTarget::Task(_) = target {
+        let valid_task = app.table_state.selected()
+            .map(|index| index < app.get_current_project().tasks.len())
+            .unwrap_or(false);
+        if !valid_task {
+            app.status_message = "No task selected.".to_string();
+            return FieldSaveResult::Invalid;
+        }
+    }
+
+    let mut snapshot_projects = app.all_projects.clone();
+    snapshot_projects.active_project_index = app.current_project_index;
+    let snapshot_deleted = app.deleted_projects.clone();
+    let snapshot_config = app.config.clone();
+
+    let result = match target {
+        DatePickerTarget::Project(field) => apply_project_date_input(app, field, input),
+        DatePickerTarget::Task(field) => {
+            let index = app.table_state.selected().unwrap_or(0);
+            apply_task_field_input(app, index, field, input)
+        }
+    };
+
+    match result {
+        FieldSaveResult::Changed => {
+            app.history.push(HistoryState {
+                all_projects: snapshot_projects,
+                deleted_projects: snapshot_deleted,
+                config: snapshot_config,
+            });
+            app.redo_history.clear();
+            app.is_dirty = true;
+            app.recalculate_schedule();
+        }
+        FieldSaveResult::Unchanged | FieldSaveResult::Invalid => {}
+    }
+    result
+}
+
+fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: &str) -> FieldSaveResult {
     let date_format = app.config.date_format.clone();
     let invalid_date_message = format!("Invalid date. Expected format {} or 'today'.", date_format);
     match field {
@@ -2700,20 +3061,20 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
                 task.manual_start_date = None;
             }
             if task.dependencies == old_deps && task.manual_start_date == old_manual_start {
-                TaskFieldSaveResult::Unchanged
+                FieldSaveResult::Unchanged
             } else {
-                TaskFieldSaveResult::Changed
+                FieldSaveResult::Changed
             }
         }
         TaskField::EndDate => {
             let start_date = app.get_current_project().tasks[index].start_date;
             let Some(end) = parse_date_input(input, &date_format) else {
                 app.status_message = invalid_date_message;
-                return TaskFieldSaveResult::Invalid;
+                return FieldSaveResult::Invalid;
             };
             let Some(start) = start_date else {
                 app.status_message = "Cannot set end date: task has no start date yet.".to_string();
-                return TaskFieldSaveResult::Invalid;
+                return FieldSaveResult::Invalid;
             };
             let new_duration = (end - start).num_days() + 1;
             if new_duration >= 1 {
@@ -2721,13 +3082,13 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
                 let old_duration = task.duration;
                 task.duration = new_duration;
                 if old_duration == new_duration {
-                    TaskFieldSaveResult::Unchanged
+                    FieldSaveResult::Unchanged
                 } else {
-                    TaskFieldSaveResult::Changed
+                    FieldSaveResult::Changed
                 }
             } else {
                 app.status_message = "End date must be on or after start date.".to_string();
-                TaskFieldSaveResult::Invalid
+                FieldSaveResult::Invalid
             }
         }
         TaskField::StartDate => {
@@ -2736,9 +3097,9 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
                 let old_manual_start = task.manual_start_date;
                 task.manual_start_date = None;
                 if old_manual_start.is_none() {
-                    TaskFieldSaveResult::Unchanged
+                    FieldSaveResult::Unchanged
                 } else {
-                    TaskFieldSaveResult::Changed
+                    FieldSaveResult::Changed
                 }
             } else if let Some(new_start) = parse_date_input(input, &date_format) {
                 let (changed, had_deps) = {
@@ -2754,31 +3115,31 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
                     app.status_message = "Dependencies cleared for task with manual start date.".to_string();
                 }
                 if changed {
-                    TaskFieldSaveResult::Changed
+                    FieldSaveResult::Changed
                 } else {
-                    TaskFieldSaveResult::Unchanged
+                    FieldSaveResult::Unchanged
                 }
             } else {
                 app.status_message = invalid_date_message;
-                TaskFieldSaveResult::Invalid
+                FieldSaveResult::Invalid
             }
         }
         TaskField::Name => {
             let task = &mut app.get_current_project_mut().tasks[index];
             if task.name == input {
-                TaskFieldSaveResult::Unchanged
+                FieldSaveResult::Unchanged
             } else {
                 task.name = input.to_string();
-                TaskFieldSaveResult::Changed
+                FieldSaveResult::Changed
             }
         }
         TaskField::AssignedTo => {
             let task = &mut app.get_current_project_mut().tasks[index];
             if task.assigned_to == input {
-                TaskFieldSaveResult::Unchanged
+                FieldSaveResult::Unchanged
             } else {
                 task.assigned_to = input.to_string();
-                TaskFieldSaveResult::Changed
+                FieldSaveResult::Changed
             }
         }
         TaskField::Duration => {
@@ -2788,27 +3149,27 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
             };
             let Some(duration) = parse_duration_input(input, task_start) else {
                 app.status_message = "Invalid duration: enter a positive number within the supported date range, optionally followed by w/m/y.".to_string();
-                return TaskFieldSaveResult::Invalid;
+                return FieldSaveResult::Invalid;
             };
             let task = &mut app.get_current_project_mut().tasks[index];
             if task.duration == duration {
-                TaskFieldSaveResult::Unchanged
+                FieldSaveResult::Unchanged
             } else {
                 task.duration = duration;
-                TaskFieldSaveResult::Changed
+                FieldSaveResult::Changed
             }
         }
         TaskField::Progress => {
             let Some(progress) = parse_progress_input(input) else {
                 app.status_message = "Invalid progress: enter a non-negative number.".to_string();
-                return TaskFieldSaveResult::Invalid;
+                return FieldSaveResult::Invalid;
             };
             let task = &mut app.get_current_project_mut().tasks[index];
             if task.progress == progress {
-                TaskFieldSaveResult::Unchanged
+                FieldSaveResult::Unchanged
             } else {
                 task.progress = progress;
-                TaskFieldSaveResult::Changed
+                FieldSaveResult::Changed
             }
         }
         TaskField::Link => {
@@ -2816,20 +3177,20 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
             let new_link = if trimmed.is_empty() { None } else { Some(trimmed.to_string()) };
             let task = &mut app.get_current_project_mut().tasks[index];
             if task.link == new_link {
-                TaskFieldSaveResult::Unchanged
+                FieldSaveResult::Unchanged
             } else {
                 task.link = new_link;
-                TaskFieldSaveResult::Changed
+                FieldSaveResult::Changed
             }
         }
         TaskField::Comment => {
             let new_comment = if input.trim().is_empty() { String::new() } else { input.to_string() };
             let task = &mut app.get_current_project_mut().tasks[index];
             if task.comment == new_comment {
-                TaskFieldSaveResult::Unchanged
+                FieldSaveResult::Unchanged
             } else {
                 task.comment = new_comment;
-                TaskFieldSaveResult::Changed
+                FieldSaveResult::Changed
             }
         }
     }
@@ -2997,7 +3358,7 @@ fn ui(frame: &mut Frame, app: &mut App) {
     render_footer(frame, footer_area, app);
 
     if let InputMode::Editing = app.input_mode {
-        if !app.todo_list_open && !app.task_modal_open {
+        if !app.todo_list_open && !app.task_modal_open && app.date_picker.is_none() {
         match app.focus_area {
             FocusArea::Project(field) => {
                 let y_offset = match field {
@@ -3087,6 +3448,11 @@ fn ui(frame: &mut Frame, app: &mut App) {
     // Render column config popup overlay
     if app.column_config_open {
         render_column_config(frame, app);
+    }
+
+    // Render date picker overlay
+    if app.date_picker.is_some() {
+        render_date_picker(frame, app);
     }
 
     // Render help screen overlay last (on top of everything)
@@ -3237,7 +3603,7 @@ fn render_task_modal(frame: &mut Frame, app: &mut App) {
     let mut fixed_lines: Vec<Line> = Vec::new();
     for (field, label, value) in rows {
         let is_selected = field == Some(app.task_modal_field);
-        let is_editing = is_selected && app.input_mode == InputMode::Editing;
+        let is_editing = is_selected && app.input_mode == InputMode::Editing && app.date_picker.is_none();
         let displayed_value = if is_editing {
             format!("{}_", app.input_buffer)
         } else {
@@ -3414,7 +3780,7 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
         ])
         .split(inner_area);
 
-    let background_active = !app.todo_list_open && !app.task_modal_open;
+    let background_active = !app.todo_list_open && !app.task_modal_open && app.date_picker.is_none();
     let name_style = if background_active && app.focus_area == FocusArea::Project(ProjectField::Name) { Style::default().bg(palette.focus_bg) } else { Style::default() };
     let start_date_style = if background_active && app.focus_area == FocusArea::Project(ProjectField::StartDate) { Style::default().bg(palette.focus_bg) } else { Style::default() };
     let end_date_style = if background_active && app.focus_area == FocusArea::Project(ProjectField::EndDate) { Style::default().bg(palette.focus_bg) } else { Style::default() };
@@ -3807,6 +4173,81 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(help_text).alignment(Alignment::Right), row[1]);
 }
 
+fn centered_fixed_rect(width: u16, height: u16, r: Rect) -> Rect {
+    let width = width.min(r.width);
+    let height = height.min(r.height);
+    Rect {
+        x: r.x + r.width.saturating_sub(width) / 2,
+        y: r.y + r.height.saturating_sub(height) / 2,
+        width,
+        height,
+    }
+}
+
+fn render_date_picker(frame: &mut Frame, app: &App) {
+    let Some(picker) = app.date_picker else { return; };
+    let area = centered_fixed_rect(37, 15, frame.area());
+    frame.render_widget(Clear, area);
+    let palette = Palette::for_theme(app.config.theme);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Date Picker ")
+        .title_alignment(Alignment::Center)
+        .border_style(Style::default().fg(palette.warm_accent));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let mut lines: Vec<Line> = Vec::new();
+    let month_title = format!("{} {}", month_name(picker.highlighted.month()), picker.highlighted.year());
+    lines.push(Line::from(Span::styled(
+        month_title,
+        Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD),
+    )));
+    let header_line: String = app.config.week_start.weekday_headers().iter().map(|h| format!(" {}", h)).collect();
+    lines.push(Line::from(Span::styled(header_line, Style::default().fg(palette.muted_fg))));
+
+    for week in date_picker_grid(picker.highlighted, app.config.week_start) {
+        let spans: Vec<Span> = week.into_iter().map(|date| {
+            let is_selected = date == picker.highlighted;
+            let is_today = date == app.today;
+            let in_month = date.month() == picker.highlighted.month();
+            let style = if is_selected {
+                let style = Style::default().fg(palette.on_focus_fg).bg(palette.focus_bg).add_modifier(Modifier::BOLD);
+                if is_today { style.add_modifier(Modifier::UNDERLINED) } else { style }
+            } else if is_today {
+                Style::default().fg(palette.calendar_today_fg).bg(palette.calendar_today_bg)
+            } else if !in_month {
+                Style::default().fg(palette.muted_fg)
+            } else {
+                Style::default().fg(palette.primary_fg)
+            };
+            Span::styled(format!("{:>3}", date.day()), style)
+        }).collect();
+        lines.push(Line::from(spans));
+    }
+
+    if picker.text_editing {
+        lines.push(Line::from(Span::styled(
+            format!("Value: {}_", app.input_buffer),
+            Style::default().fg(palette.edit_cell_fg).bg(palette.edit_cell_bg),
+        )));
+    } else {
+        lines.push(Line::from(Span::styled(
+            format!("Selected: {}", format_date_input(picker.highlighted, &app.config.date_format)),
+            Style::default().fg(palette.primary_fg),
+        )));
+    }
+    for hint in [
+        "hjkl: day  H/L: month  K/J: year",
+        "t: today  Enter: pick  i/Tab: text",
+        "Esc/q: cancel  Backspace/Del: clear",
+    ] {
+        lines.push(Line::from(Span::styled(hint, Style::default().fg(palette.muted_fg))));
+    }
+
+    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), inner);
+}
+
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
     let popup_layout = Layout::default()
         .direction(Direction::Vertical)
@@ -3904,8 +4345,19 @@ fn help_content(palette: Palette) -> Vec<Line<'static>> {
         Line::from("  Shift+C          Clear completed todos"),
         Line::from("  Ctrl+f           Push todo to phone (ntfy)"),
         Line::from(""),
-        Line::from(Span::styled("CALENDAR", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
-        Line::from("  H/L              Move calendar left/right"),
+        Line::from(Span::styled("DATE PICKER", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
+        Line::from("  Enter            Open Date Picker on a date field"),
+        Line::from("  hjkl/Arrows      Previous/next day or week"),
+        Line::from("  H/L              Previous/next month"),
+        Line::from("  K/J              Previous/next year"),
+        Line::from("  t                Jump to today"),
+        Line::from("  Enter            Pick highlighted date"),
+        Line::from("  i/Tab            Edit date as text"),
+        Line::from("  Backspace/Del    Clear field where allowed"),
+        Line::from("  Esc/q            Cancel"),
+        Line::from(""),
+        Line::from(Span::styled("TIMELINE", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
+        Line::from("  H/L              Move timeline left/right"),
         Line::from("  t                Jump to today"),
         Line::from("  O                Toggle highlight mode"),
         Line::from("  Z                Toggle compact timeline (1 char/day)"),
