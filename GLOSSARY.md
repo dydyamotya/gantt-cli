@@ -116,8 +116,12 @@ The strftime-style pattern in the Application Config used both to display dates 
 _Avoid_: Date mask, locale format
 
 **Help Modal**:
-The modal view of the keyboard shortcut reference that takes exclusive input while open, scrolls when its content is taller than the terminal, and closes without quitting the app. Opening it always resets the scroll position to the top.
+The modal view of the keyboard shortcut reference that can be opened over the workspace or over any other modal in normal mode. It takes exclusive input while open, scrolls when its content is taller than the terminal, and closes without quitting the app, returning to the underlying view or modal with its state intact. Opening it always resets the scroll position to the top.
 _Avoid_: Help screen, help popup, keymap
+
+**Column Visibility Modal**:
+The modal list of optional Task table columns (Assigned To, Start Date, End Date, Duration, Progress, Dependencies) whose visibility can be toggled; Name is always shown. It takes exclusive input while open.
+_Avoid_: Column config popup, columns dialog
 
 **Status Bar**:
 The single-line strip at the bottom of the workspace that shows the latest status message, with access to Help in normal mode.

@@ -61,6 +61,7 @@ boundary. `week_start` in `config.toml` chooses the first weekday (`monday` defa
 | `K`/`J` | Previous / next year (same month/day, clamped) |
 | `t` | Jump highlight to today (local timezone) |
 | `Enter` | Pick highlighted date and commit through normal validation |
+| `?` | Open the Help Modal over the picker; closing Help returns to the picker |
 | `Esc` / `q` | Cancel without changes |
 | `i` / `Tab` | Switch to raw text editing of the field (`date_format`, `today`, empty) |
 | `Backspace` / `Delete` | Commit the empty value where empty is meaningful (Task Start → `(auto)`, Project End → none) |
@@ -105,7 +106,9 @@ cover the earliest/latest of its children.
 
 `o` opens a centered modal for editing all fields of the selected task in one place.
 While open it captures all keyboard input: background navigation, global shortcuts
-(`Ctrl+s`, undo/redo, `?`, `\`, `Tab`, etc.), and `+` are suppressed. It shows every
+(`Ctrl+s`, undo/redo, `\`, `Tab`, etc.), and `+` are suppressed. Pressing `?` in normal
+mode opens the Help Modal over the Task Modal; closing Help returns to the same field.
+It shows every
 field regardless of column visibility, in this order: Outline ID (read-only), Name,
 Assigned To, Manual Start Date, Scheduled Start (read-only), End Date, Scheduled End
 (read-only), Duration, Progress, Dependencies, Link, Parent (read-only), and Comment.
@@ -121,6 +124,7 @@ preserving explicit line breaks.
 | `Enter` | Open the Date Picker on date fields, or edit the selected text field, then `Enter` again to commit |
 | `Alt+Enter` / `Ctrl+J` | Insert a newline while editing Comment (ignored in other fields) |
 | `PgUp` / `PgDn` | Scroll the Comment area when Comment is selected in normal mode |
+| `?` | Open the Help Modal over the Task Modal |
 | `Esc` | Cancel the current field edit; otherwise close the modal |
 | `q` | Close the modal (does not quit the app) |
 | `Ctrl+w` | Delete the previous word while editing |
@@ -153,9 +157,10 @@ are marked in the header.
 
 `T` opens the Todo Modal, which overlays the task view. While it is open it captures
 all keyboard input: the project/task view cannot be navigated or edited, and global
-shortcuts (`Ctrl+s`, undo/redo, `?`, `\`, `Tab`/`Shift+Tab`, project/task/timeline
-keys, and `+`) are ignored. Only the bindings below plus `Ctrl+f` are active; `q`
-closes the modal rather than quitting the app.
+shortcuts (`Ctrl+s`, undo/redo, `\`, `Tab`/`Shift+Tab`, project/task/timeline keys, and
+`+`) are ignored. Pressing `?` in normal mode opens the Help Modal over the Todo Modal;
+closing Help returns to the Todo Modal. Only the bindings below plus `Ctrl+f` are
+active; `q` closes the modal rather than quitting the app.
 
 | Key | Interaction |
 |---|---|
@@ -170,6 +175,7 @@ closes the modal rather than quitting the app.
 | `Space` | Toggle complete. Completing a linked task closes the modal and jumps to that task's Progress field for a quick update; a matching task elsewhere is also located via `sync_project_with_todo_selection`-style lookup |
 | `-` | Remove the selected item (or subtask, if drilled in) |
 | `Shift+C` | Clear all completed items |
+| `?` | Open the Help Modal over the Todo Modal |
 | `Esc` | Cancel the current edit (removing a newly-created empty item); otherwise close the Todo Modal |
 | `Ctrl+f` | Push the todo list to your phone |
 
@@ -211,6 +217,7 @@ Date, Duration, Progress, Dependencies — Name is always shown).
 | `\` | Open/close the column-visibility popup |
 | `j`/`k`, `↓`/`↑` | Move between columns |
 | `Space` / `Enter` | Toggle the selected column's visibility |
+| `?` | Open the Help Modal over the Column Visibility popup |
 | `Esc` / `\` | Close |
 
 ## 8. Data, Undo & Session
@@ -227,10 +234,15 @@ and UI settings — it snapshots the entire data set plus deleted-project and co
 
 ## 9. Help
 
+The Help Modal can be opened from the workspace or over any modal with `?` in normal
+mode. While open it takes priority over all other modals and captures all input;
+closing it returns to the workspace or underlying modal with its state intact. While
+editing text, `?` is inserted as a literal character instead of opening Help.
+
 | Key | Interaction |
 |---|---|
-| `?` | Open the in-app help screen at the top (a condensed version of this guide) |
+| `?` | Open the in-app Help Modal at the top (a condensed version of this guide) |
 | `j` / `Down`, `k` / `Up` | Scroll one line down/up |
 | `PgDn`, `PgUp` | Scroll one page down/up |
 | `g` / `Home`, `G` / `End` | Jump to top/bottom |
-| `?` / `Esc` / `q` | Close it (does not quit the app) |
+| `?` / `Esc` / `q` | Close it (does not quit the app), returning to the underlying modal if any |

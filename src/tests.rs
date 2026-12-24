@@ -348,7 +348,11 @@ fn todo_modal_captures_input_and_restores_focus() {
     key(&mut app, KeyCode::Char('N'));
     assert_eq!(app.current_project_index, 0);
     key(&mut app, KeyCode::Char('?'));
+    assert!(app.help_open);
+    assert!(app.todo_list_open);
+    key(&mut app, KeyCode::Esc);
     assert!(!app.help_open);
+    assert!(app.todo_list_open);
     key(&mut app, KeyCode::Char('\\'));
     assert!(!app.column_config_open);
     key(&mut app, KeyCode::Tab);
@@ -464,7 +468,11 @@ fn task_modal_opens_from_focused_task_and_captures_input() {
     key(&mut app, KeyCode::Char('T'));
     assert!(!app.todo_list_open);
     key(&mut app, KeyCode::Char('?'));
+    assert!(app.help_open);
+    assert!(app.task_modal_open);
+    key(&mut app, KeyCode::Esc);
     assert!(!app.help_open);
+    assert!(app.task_modal_open);
     key(&mut app, KeyCode::Char('D'));
     assert_eq!(app.get_current_project().tasks.len(), 1);
     key(&mut app, KeyCode::Char('o'));
@@ -1134,6 +1142,151 @@ fn help_modal_keeps_hints_visible_and_scrollbar_reaches_bottom() {
 }
 
 #[test]
+fn help_modal_opens_over_every_modal_and_returns_to_it() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.all_projects.todo_list.push(TodoItem { text: "Todo".into(), completed: false, subtasks: vec![] });
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Name;
+
+    key(&mut app, KeyCode::Char('o'));
+    assert!(app.task_modal_open);
+    key(&mut app, KeyCode::Char('j'));
+    let modal_field = app.task_modal_field;
+    key(&mut app, KeyCode::Char('?'));
+    assert!(app.help_open);
+    assert!(app.task_modal_open);
+    key(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.help_scroll, 1);
+    assert_eq!(app.task_modal_field, modal_field);
+    key(&mut app, KeyCode::Char('?'));
+    assert!(!app.help_open);
+    assert!(app.task_modal_open);
+    assert_eq!(app.task_modal_field, modal_field);
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.task_modal_open);
+
+    key(&mut app, KeyCode::Char('T'));
+    assert!(app.todo_list_open);
+    key(&mut app, KeyCode::Char('?'));
+    assert!(app.help_open);
+    assert!(app.todo_list_open);
+    key(&mut app, KeyCode::Char('q'));
+    assert!(!app.help_open);
+    assert!(app.todo_list_open);
+    assert!(!app.should_quit);
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.todo_list_open);
+
+    key(&mut app, KeyCode::Char('\\'));
+    assert!(app.column_config_open);
+    let column = app.column_config_selected;
+    key(&mut app, KeyCode::Char('?'));
+    assert!(app.help_open);
+    assert!(app.column_config_open);
+    key(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.help_scroll, 1);
+    assert_eq!(app.column_config_selected, column);
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.help_open);
+    assert!(app.column_config_open);
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.column_config_open);
+
+    app.focus_area = FocusArea::Project(ProjectField::StartDate);
+    key(&mut app, KeyCode::Enter);
+    assert!(app.date_picker.is_some());
+    let highlighted = app.date_picker.unwrap().highlighted;
+    key(&mut app, KeyCode::Char('?'));
+    assert!(app.help_open);
+    assert!(app.date_picker.is_some());
+    key(&mut app, KeyCode::Char('l'));
+    assert_eq!(app.date_picker.unwrap().highlighted, highlighted);
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.help_open);
+    assert!(app.date_picker.is_some());
+    assert_eq!(app.date_picker.unwrap().highlighted, highlighted);
+    key(&mut app, KeyCode::Esc);
+    assert!(app.date_picker.is_none());
+}
+
+#[test]
+fn question_mark_is_literal_text_while_editing_inside_modals() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.all_projects.todo_list.push(TodoItem { text: "Todo".into(), completed: false, subtasks: vec![] });
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+
+    key(&mut app, KeyCode::Char('o'));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    app.input_buffer.clear();
+    key(&mut app, KeyCode::Char('?'));
+    assert!(!app.help_open);
+    assert_eq!(app.input_buffer, "?");
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.task_modal_open);
+
+    key(&mut app, KeyCode::Char('T'));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    app.input_buffer.clear();
+    key(&mut app, KeyCode::Char('?'));
+    assert!(!app.help_open);
+    assert_eq!(app.input_buffer, "?");
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Esc);
+
+    app.focus_area = FocusArea::Project(ProjectField::StartDate);
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('i'));
+    assert_eq!(app.input_mode, InputMode::Editing);
+    app.input_buffer.clear();
+    key(&mut app, KeyCode::Char('?'));
+    assert!(!app.help_open);
+    assert_eq!(app.input_buffer, "?");
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Esc);
+}
+
+#[test]
+fn modals_render_without_inline_hotkey_tips() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.all_projects.todo_list.push(TodoItem { text: "Todo".into(), completed: false, subtasks: vec![] });
+    app.table_state.select(Some(0));
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+
+    app.task_modal_open = true;
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("Task Modal"));
+    assert!(!rendered.contains("j/k: Field"));
+    app.task_modal_open = false;
+
+    app.todo_list_open = true;
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("Todo List"));
+    assert!(!rendered.contains("a/i: Add subtask"));
+    app.todo_list_open = false;
+
+    app.column_config_open = true;
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("Column Visibility"));
+    assert!(!rendered.contains("j/k: move"));
+    app.column_config_open = false;
+
+    app.focus_area = FocusArea::Project(ProjectField::StartDate);
+    key(&mut app, KeyCode::Enter);
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("Date Picker"));
+    assert!(!rendered.contains("hjkl: day"));
+}
+
+#[test]
 fn task_link_and_comment_defaults_and_serialization() {
     let json = r#"{"projects":[{"project_name":"P","project_start_date":"2026-10-17","project_end_date":null,"day_offset":0,"tasks":[{"id":1,"name":"T","assigned_to":"A","duration":1,"progress":0,"dependencies":[],"manual_start_date":null,"parent_id":null}],"archived":false}],"active_project_index":0,"todo_list":[]}"#;
     let data: AllProjectsData = serde_json::from_str(json).unwrap();
@@ -1619,7 +1772,7 @@ fn date_picker_renders_grid_selection_and_text_mode_in_both_themes() {
         assert!(rendered.contains("October 2026"));
         assert!(rendered.contains("Mo Tu We Th Fr Sa Su"));
         assert!(rendered.contains("Selected: 10/17/2026"));
-        assert!(rendered.contains("hjkl: day  H/L: month  K/J: year"));
+        assert!(!rendered.contains("hjkl: day"));
 
         key(&mut app, KeyCode::Char('i'));
         app.input_buffer = "10/20/2026".into();

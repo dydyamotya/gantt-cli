@@ -1917,6 +1917,11 @@ fn dispatch_event(app: &mut App, ev: Event) {
     if let Event::Key(key) = ev {
         app.today = Local::now().date_naive();
         if key.kind == KeyEventKind::Press {
+            if app.help_open {
+                handle_help_modal(app, key);
+                app.normalize_selection();
+                return;
+            }
             if app.date_picker.is_some() {
                 match app.input_mode {
                     InputMode::Normal => handle_date_picker_normal(app, key),
@@ -1931,6 +1936,35 @@ fn dispatch_event(app: &mut App, ev: Event) {
             }
             app.normalize_selection();
         }
+    }
+}
+
+fn open_help(app: &mut App) {
+    app.help_open = true;
+    app.help_scroll = 0;
+}
+
+fn handle_help_modal(app: &mut App, key: KeyEvent) {
+    let max_scroll = help_content(Palette::for_theme(app.config.theme))
+        .len()
+        .saturating_sub(1) as u16;
+    match key.code {
+        KeyCode::Char('?') | KeyCode::Esc | KeyCode::Char('q') => app.help_open = false,
+        KeyCode::Char('j') | KeyCode::Down => {
+            app.help_scroll = app.help_scroll.saturating_add(1).min(max_scroll);
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            app.help_scroll = app.help_scroll.saturating_sub(1);
+        }
+        KeyCode::PageDown => {
+            app.help_scroll = app.help_scroll.saturating_add(10).min(max_scroll);
+        }
+        KeyCode::PageUp => {
+            app.help_scroll = app.help_scroll.saturating_sub(10);
+        }
+        KeyCode::Char('g') | KeyCode::Home => app.help_scroll = 0,
+        KeyCode::Char('G') | KeyCode::End => app.help_scroll = max_scroll,
+        _ => {}
     }
 }
 
@@ -1977,33 +2011,8 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 }
                 app.is_dirty = true;
             }
+            KeyCode::Char('?') => open_help(app),
             KeyCode::Esc | KeyCode::Char('\\') => app.column_config_open = false,
-            _ => {}
-        }
-        return;
-    }
-
-    // Handle help screen - scrolling and closing keys only while open
-    if app.help_open {
-        let max_scroll = help_content(Palette::for_theme(app.config.theme))
-            .len()
-            .saturating_sub(1) as u16;
-        match key.code {
-            KeyCode::Char('?') | KeyCode::Esc | KeyCode::Char('q') => app.help_open = false,
-            KeyCode::Char('j') | KeyCode::Down => {
-                app.help_scroll = app.help_scroll.saturating_add(1).min(max_scroll);
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                app.help_scroll = app.help_scroll.saturating_sub(1);
-            }
-            KeyCode::PageDown => {
-                app.help_scroll = app.help_scroll.saturating_add(10).min(max_scroll);
-            }
-            KeyCode::PageUp => {
-                app.help_scroll = app.help_scroll.saturating_sub(10);
-            }
-            KeyCode::Char('g') | KeyCode::Home => app.help_scroll = 0,
-            KeyCode::Char('G') | KeyCode::End => app.help_scroll = max_scroll,
             _ => {}
         }
         return;
@@ -2074,10 +2083,7 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 app.should_quit = true;
             }
         },
-        KeyCode::Char('?') => {
-            app.help_open = true;
-            app.help_scroll = 0;
-        }
+        KeyCode::Char('?') => open_help(app),
         KeyCode::Char('\\') => app.column_config_open = true,
         KeyCode::Char('g') => go_to_top(app),
         KeyCode::Char('G') => go_to_bottom(app),
@@ -2284,6 +2290,11 @@ fn handle_date_picker_normal(app: &mut App, key: KeyEvent) {
             }
             return;
         }
+        KeyCode::Char('?') => {
+            open_help(app);
+            app.date_picker = Some(picker);
+            return;
+        }
         KeyCode::Esc | KeyCode::Char('q') => {
             close_date_picker(app);
             return;
@@ -2402,6 +2413,7 @@ fn handle_todo_modal_normal(app: &mut App, key: KeyEvent) {
     }
 
     match key.code {
+        KeyCode::Char('?') => open_help(app),
         KeyCode::Esc | KeyCode::Char('T') | KeyCode::Char('q') => app.close_todo_modal(),
         KeyCode::Char('K') => app.move_todo_item_up(),
         KeyCode::Char('J') => app.move_todo_item_down(),
@@ -2566,6 +2578,7 @@ fn handle_task_modal_normal(app: &mut App, key: KeyEvent) {
         return;
     }
     match key.code {
+        KeyCode::Char('?') => open_help(app),
         KeyCode::Esc | KeyCode::Char('q') => app.close_task_modal(),
         KeyCode::Char('j') | KeyCode::Down => move_task_modal_field(app, 1),
         KeyCode::Char('k') | KeyCode::Up => move_task_modal_field(app, -1),
@@ -3554,7 +3567,7 @@ fn render_task_modal(frame: &mut Frame, app: &mut App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title("Task Modal (j/k: Field, Enter: Edit, Alt+Enter/Ctrl+J: Newline, Esc/q: Close)")
+        .title("Task Modal")
         .border_style(Style::default().fg(palette.warm_accent));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -3690,7 +3703,7 @@ fn render_todo_list(frame: &mut Frame, app: &mut App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title("Todo List (a/i: Add subtask, l/r: Subtasks, Space: Toggle, Enter: Edit, -: Remove, T/Esc/q: Close)")
+        .title("Todo List")
         .border_style(Style::default().fg(palette.warm_accent));
 
     let top_three_finished = app.all_projects.todo_list.iter()
@@ -4186,7 +4199,7 @@ fn centered_fixed_rect(width: u16, height: u16, r: Rect) -> Rect {
 
 fn render_date_picker(frame: &mut Frame, app: &App) {
     let Some(picker) = app.date_picker else { return; };
-    let area = centered_fixed_rect(37, 15, frame.area());
+    let area = centered_fixed_rect(37, 12, frame.area());
     frame.render_widget(Clear, area);
     let palette = Palette::for_theme(app.config.theme);
     let block = Block::default()
@@ -4237,14 +4250,6 @@ fn render_date_picker(frame: &mut Frame, app: &App) {
             Style::default().fg(palette.primary_fg),
         )));
     }
-    for hint in [
-        "hjkl: day  H/L: month  K/J: year",
-        "t: today  Enter: pick  i/Tab: text",
-        "Esc/q: cancel  Backspace/Del: clear",
-    ] {
-        lines.push(Line::from(Span::styled(hint, Style::default().fg(palette.muted_fg))));
-    }
-
     frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), inner);
 }
 
@@ -4269,7 +4274,7 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
 }
 
 fn render_column_config(frame: &mut Frame, app: &App) {
-    let area = centered_rect(35, 45, frame.area());
+    let area = centered_fixed_rect(35, 9, frame.area());
     frame.render_widget(Clear, area);
     let palette = Palette::for_theme(app.config.theme);
 
@@ -4298,11 +4303,6 @@ fn render_column_config(frame: &mut Frame, app: &App) {
         };
         content.push(Line::from(format!("  {} {}", checkbox, name)).style(style));
     }
-    content.push(Line::from(""));
-    content.push(Line::from(Span::styled(
-        "  j/k: move  Space: toggle  Esc/\\: close",
-        Style::default().fg(palette.muted_fg),
-    )));
 
     frame.render_widget(Paragraph::new(content).block(block), area);
 }
@@ -4332,18 +4332,25 @@ fn help_content(palette: Palette) -> Vec<Line<'static>> {
         Line::from("  Enter            Edit / commit selected field"),
         Line::from("  Alt+Enter/Ctrl+J Insert newline (Comment field only)"),
         Line::from("  PgUp/PgDn        Scroll Comment when selected"),
+        Line::from("  Ctrl+w           Delete previous word while editing"),
+        Line::from("  ?                Open Help"),
         Line::from("  Esc              Cancel edit, or close modal"),
         Line::from("  q                Close modal (does not quit app)"),
         Line::from(""),
         Line::from(Span::styled("TODO LIST", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
         Line::from("  T / Esc / q      Open/close todo modal (q closes modal, not app)"),
+        Line::from("  j/k, Up/Down     Move between todo items / subtasks"),
+        Line::from("  h/l, Left/Right  Leave / enter subtasks"),
+        Line::from("  K/J              Move todo item up/down"),
         Line::from("  a                Add todo item (or subtask, inside one)"),
         Line::from("  i                Add subtask to selected item"),
+        Line::from("  Enter            Edit selected todo item or subtask"),
         Line::from("  +                Add selected task to todo (outside modal)"),
         Line::from("  -                Remove todo item or subtask (inside modal)"),
         Line::from("  Space            Toggle todo complete"),
         Line::from("  Shift+C          Clear completed todos"),
         Line::from("  Ctrl+f           Push todo to phone (ntfy)"),
+        Line::from("  ?                Open Help"),
         Line::from(""),
         Line::from(Span::styled("DATE PICKER", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
         Line::from("  Enter            Open Date Picker on a date field"),
@@ -4354,7 +4361,15 @@ fn help_content(palette: Palette) -> Vec<Line<'static>> {
         Line::from("  Enter            Pick highlighted date"),
         Line::from("  i/Tab            Edit date as text"),
         Line::from("  Backspace/Del    Clear field where allowed"),
+        Line::from("  ?                Open Help"),
         Line::from("  Esc/q            Cancel"),
+        Line::from(""),
+        Line::from(Span::styled("COLUMN VISIBILITY", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
+        Line::from("  \\                Open/close column visibility popup"),
+        Line::from("  j/k, Up/Down     Move between columns"),
+        Line::from("  Space / Enter    Toggle selected column"),
+        Line::from("  ?                Open Help"),
+        Line::from("  Esc / \\          Close popup"),
         Line::from(""),
         Line::from(Span::styled("TIMELINE", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
         Line::from("  H/L              Move timeline left/right"),
@@ -4372,7 +4387,7 @@ fn help_content(palette: Palette) -> Vec<Line<'static>> {
         Line::from("  Ctrl+n/Ctrl+p    Move project order"),
         Line::from(""),
         Line::from(Span::styled("GENERAL", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
-        Line::from("  \\                Column visibility config"),
+        Line::from("  ?                Open Help (also inside modals)"),
         Line::from("  Ctrl+s           Save all projects"),
         Line::from("  u / Ctrl+r       Undo / Redo"),
         Line::from("  q                Quit"),
