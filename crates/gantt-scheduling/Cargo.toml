@@ -1,0 +1,13 @@
+[package]
+name = "gantt-scheduling"
+version = "0.1.0"
+edition = "2021"
+description = "Constraint-based task scheduling with a floor-based ASAP projection"
+license = "MIT"
+
+[dependencies]
+chrono = "0.4"
+serde = { version = "1.0", features = ["derive"], optional = true }
+
+[features]
+serde = ["dep:serde", "chrono/serde"]

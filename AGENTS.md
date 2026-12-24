@@ -2,7 +2,8 @@
 
 ## Build & run
 
-- Single-binary Rust TUI; all production code lives in `src/main.rs`, with unit/regression tests in `src/tests.rs`.
+- Single-binary Rust TUI; all gantt-cli production code lives in `src/main.rs`, with unit/regression tests in `src/tests.rs`.
+- Reusable constraint-scheduling library lives in `crates/gantt-scheduling`; run its tests with `cargo test -p gantt-scheduling` or everything with `cargo test --workspace`. See `docs/scheduling-spec.md`.
 - `cargo check` / `cargo build` / `cargo build --release`
 - `cargo test` runs the regression suite; verify UI changes with `cargo check` plus a manual TUI run.
 - **Run against a throwaway data dir** so you don't touch the real database:
@@ -14,11 +15,11 @@
 ## Architecture & invariants
 
 - `App` holds `AllProjectsData` (projects, active index, todos), `AppConfig` (projects file path, ntfy topic, column visibility, UI prefs), plus ephemeral UI state. `current_project_index` is mirrored into `all_projects.active_project_index` whenever saving or snapshotting history.
-- `Task.start_date` / `end_date` are `#[serde(skip)]` computed fields. After mutating tasks, dates, dependencies, hierarchy, or loading, call `recalculate_schedule()` (wraps `compute_dates_for_project` and `normalize_selection`). It updates parent durations/spans and warns on cycles; cyclic tasks keep `None` dates.
-- `Task.id` is per-project; `dependencies` and `parent_id` reference `Task.id`, **not** the outline strings (`1a`, `2`) shown in the UI (`generate_task_display_ids`). Setting dependencies clears `manual_start_date`; setting a manual start date clears dependencies.
-- Date calculation is topological: tasks wait for dependencies and children, parents span their children, and dependants start after final parent dates. It handles cycles without a fixed iteration limit and leaves cyclic tasks with `None` dates; `recalculate_schedule` also updates `next_task_id`.
+- `Task` stores constraints (`start_date_constraint`, `end_date_constraint`, `duration_constraint`, `child_of_constraint`, `depend_on_constraints`); `Task.start_date` / `end_date` are `#[serde(skip)]` solver-derived fields. `recalculate_schedule()` converts tasks to `gantt_scheduling::Task`, calls the `gantt-scheduling` crate, assigns derived dates, updates `next_task_id`, and normalizes selection. Editing paths validate atomically (mutate a task, run the solver, roll back and report `Constraint rejected: ...` on failure). Legacy `manual_start_date`/`duration`/`dependencies`/`parent_id` fields are migrated on load by the custom `Task` deserializer; legacy parent pins/durations are dropped.
+- `Task.id` is per-project; `depend_on_constraints` and `child_of_constraint` reference `Task.id`, **not** the outline strings (`1a`, `2`) shown in the UI (`generate_task_display_ids`). Constraints are cumulative exact pins (no mutual exclusion between a start pin and dependencies). A task has at most one parent; childless tasks are ordinary leaves.
+- Scheduling semantics live in `crates/gantt-scheduling`: inclusive calendar-day durations, next-day dependency finish-to-start, parent span min/max child dates, combined prerequisite DAG cycle rejection (`DependOn` edge prereq→dependent, `ChildOf` edge child→parent), `project_start_date` as a hard floor, and deterministic earliest-feasible projection (STN Bellman-Ford + backtracking over parent min/max witness children). `project_end_date` is display-only. See `docs/scheduling-spec.md`.
 - Undo/redo snapshots the entire `AllProjectsData` (not just the active project), `deleted_projects`, and `AppConfig`. Call `save_state_for_undo()` before mutations; it also sets `is_dirty`. Saves/loads clear history.
-- Moving tasks up/down (`move_task_up/down`) renumbers IDs and calls `remap_ids_and_dependencies` to remap every `parent_id`/`dependencies`; indent/unindent reorder the tree to keep parents before children. Preserve remapping and ordering whenever the hierarchy changes.
+- Moving tasks up/down (`move_task_up/down`) renumbers IDs and calls `remap_ids_and_dependencies` to remap every `child_of_constraint`/`depend_on_constraints`; indent/unindent validate the candidate tree before committing and reorder the tree to keep parents before children. Preserve remapping and ordering whenever the hierarchy changes.
 - Todo state is independent of projects; todo/task linkage is by exact name matching (`sync_project_with_todo_selection`, add-to-todo), not by ID. `TodoItem` has a custom deserializer for legacy `description`.
 - Render colors come from `Palette::for_theme(app.config.theme)`. Keep hardcoded `Color::*` out of render functions; add new colors to both theme palettes. Built-in themes are config-only (`dark`/`light`, no runtime toggle) and assume the terminal background matches.
 - Key handling is a single match in `handle_normal_mode` and `handle_editing_mode`; field edits go through `load_buffer_for_editing` / `save_buffer_to_task`. Rendering is split across `ui()` and `render_*()`.

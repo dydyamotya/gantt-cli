@@ -5,11 +5,11 @@ fn date() -> NaiveDate {
 }
 
 fn task(id: u32, parent_id: Option<u32>, dependencies: &[u32], duration: i64) -> Task {
-    Task {
-        id, name: format!("Task{id}"), assigned_to: "Tester".into(), duration,
-        progress: 0, dependencies: dependencies.to_vec(), manual_start_date: None,
-        parent_id, link: None, comment: String::new(), start_date: None, end_date: None,
-    }
+    let mut t = Task::new_blank(id, &format!("Task{id}"), "Tester");
+    t.duration_constraint = Duration::try_days(duration);
+    t.child_of_constraint = parent_id;
+    t.depend_on_constraints = dependencies.iter().copied().collect();
+    t
 }
 
 fn project(name: &str, tasks: Vec<Task>) -> ProjectData {
@@ -19,7 +19,13 @@ fn project(name: &str, tasks: Vec<Task>) -> ProjectData {
     }
 }
 
-fn app(tasks: Vec<Task>) -> App {
+fn app(mut tasks: Vec<Task>) -> App {
+    let parent_ids: HashSet<u32> = tasks.iter().filter_map(|t| t.child_of_constraint).collect();
+    for t in &mut tasks {
+        if parent_ids.contains(&t.id) {
+            t.duration_constraint = None;
+        }
+    }
     let mut app = App::empty(PathBuf::new(), AppConfig::default_with_projects(PathBuf::new()));
     app.all_projects.projects.push(project("Test", tasks));
     app.recalculate_schedule();
@@ -137,14 +143,26 @@ fn duplicate_ids_and_missing_references_are_rejected() {
 #[test]
 fn invalid_loaded_duration_is_rejected_without_writing() {
     let file = TestData::new();
-    for duration in [0, -1, i64::MAX] {
+    for duration in [
+        Duration::try_days(0).unwrap(),
+        Duration::try_days(-1).unwrap(),
+        Duration::try_days(100_000_000).unwrap(),
+    ] {
         let mut data = app(vec![]).all_projects;
-        data.projects[0].tasks.push(task(1, None, &[], duration));
+        let mut t = task(1, None, &[], 1);
+        t.duration_constraint = Some(duration);
+        data.projects[0].tasks.push(t);
         file.write(&data);
         let before = fs::read(file.path()).unwrap();
         assert!(file.from_path().is_err());
         assert_eq!(before, fs::read(file.path()).unwrap());
     }
+
+    let legacy = r#"{"projects":[{"project_name":"P","project_start_date":"2026-10-17","project_end_date":null,"day_offset":0,"tasks":[{"id":1,"name":"T","assigned_to":"A","duration":9223372036854775807,"progress":0,"dependencies":[],"manual_start_date":null,"parent_id":null}],"archived":false}],"active_project_index":0,"todo_list":[]}"#;
+    fs::write(file.path(), legacy).unwrap();
+    let before = fs::read(file.path()).unwrap();
+    assert!(file.from_path().is_err());
+    assert_eq!(before, fs::read(file.path()).unwrap());
 }
 
 #[test]
@@ -153,7 +171,7 @@ fn first_run_examples_have_unique_ids_and_a_valid_dependency() {
     let app = file.new_app();
     let tasks = &app.get_current_project().tasks;
     assert_eq!(tasks.iter().map(|t| t.id).collect::<Vec<_>>(), vec![1, 2]);
-    assert_eq!(tasks[1].dependencies, vec![1]);
+    assert_eq!(tasks[1].depend_on_constraints, BTreeSet::from([1]));
     assert_eq!(tasks[1].start_date, add_days(tasks[0].end_date.unwrap(), 1));
     assert!(file.from_path().is_ok());
 }
@@ -210,7 +228,7 @@ fn sibling_insertion_and_movement_keep_parent_before_children() {
     let parent = tasks.iter().position(|t| t.name == "Task1").unwrap();
     let child = tasks.iter().position(|t| t.name == "Task2").unwrap();
     assert_eq!(child, parent + 1);
-    assert_eq!(tasks[child].parent_id, Some(tasks[parent].id));
+    assert_eq!(tasks[child].child_of_constraint, Some(tasks[parent].id));
     assert!(!app.generate_task_display_ids().values().any(|id| id == "?"));
 }
 
@@ -224,8 +242,8 @@ fn unindenting_a_subtree_keeps_remaining_children_with_their_parent() {
     app.unindent_task();
     let tasks = &app.get_current_project().tasks;
     assert_eq!(tasks.iter().map(|t| t.id).collect::<Vec<_>>(), vec![1, 4, 2, 3]);
-    assert_eq!(tasks[2].parent_id, None);
-    assert_eq!(tasks[3].parent_id, Some(2));
+    assert_eq!(tasks[2].child_of_constraint, None);
+    assert_eq!(tasks[3].child_of_constraint, Some(2));
     assert_eq!(app.table_state.selected(), Some(2));
 }
 
@@ -235,7 +253,7 @@ fn downstream_task_waits_for_the_final_parent_end() {
     let tasks = &app.get_current_project().tasks;
     assert_eq!(tasks[0].end_date, add_days(date(), 9));
     assert_eq!(tasks[2].start_date, add_days(date(), 10));
-    assert_eq!(tasks[0].duration, 10);
+    assert_eq!(tasks[0].duration(), 10);
     app.recalculate_schedule();
     assert_eq!(app.get_current_project().tasks[2].start_date, add_days(date(), 10));
 }
@@ -285,7 +303,7 @@ fn invalid_duration_edit_preserves_previous_value() {
         app.input_buffer = value.into();
         save_buffer_to_task(&mut app);
         app.recalculate_schedule();
-        assert_eq!(app.get_current_project().tasks[0].duration, 3);
+        assert_eq!(app.get_current_project().tasks[0].duration(), 3);
     }
 }
 
@@ -527,7 +545,7 @@ fn task_modal_edits_commit_per_field_recalculate_and_undo() {
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.input_mode, InputMode::Normal);
     assert!(app.task_modal_open);
-    assert_eq!(app.get_current_project().tasks[0].duration, 5);
+    assert_eq!(app.get_current_project().tasks[0].duration(), 5);
     assert_eq!(app.get_current_project().tasks[0].end_date, add_days(date(), 4));
     assert!(app.is_dirty);
     assert_eq!(app.history.len(), 1);
@@ -553,7 +571,7 @@ fn task_modal_edits_commit_per_field_recalculate_and_undo() {
     key(&mut app, KeyCode::Char('u'));
     assert_eq!(app.get_current_project().tasks[0].assigned_to, "Tester");
     key(&mut app, KeyCode::Char('u'));
-    assert_eq!(app.get_current_project().tasks[0].duration, 3);
+    assert_eq!(app.get_current_project().tasks[0].duration(), 3);
     assert_eq!(app.get_current_project().tasks[0].end_date, add_days(date(), 2));
 }
 
@@ -576,7 +594,7 @@ fn task_modal_invalid_and_unchanged_edits_stay_and_skip_history() {
     app.input_buffer = "bad".into();
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.input_mode, InputMode::Editing);
-    assert_eq!(app.get_current_project().tasks[0].duration, 3);
+    assert_eq!(app.get_current_project().tasks[0].duration(), 3);
     assert_eq!(app.history.len(), 0);
     assert!(!app.is_dirty);
     assert!(app.status_message.contains("Invalid duration"));
@@ -584,7 +602,7 @@ fn task_modal_invalid_and_unchanged_edits_stay_and_skip_history() {
     app.input_buffer = "4".into();
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.input_mode, InputMode::Normal);
-    assert_eq!(app.get_current_project().tasks[0].duration, 4);
+    assert_eq!(app.get_current_project().tasks[0].duration(), 4);
     assert_eq!(app.history.len(), 1);
     assert!(app.is_dirty);
 
@@ -593,13 +611,13 @@ fn task_modal_invalid_and_unchanged_edits_stay_and_skip_history() {
     key(&mut app, KeyCode::Esc);
     assert_eq!(app.input_mode, InputMode::Normal);
     assert!(app.task_modal_open);
-    assert_eq!(app.get_current_project().tasks[0].duration, 4);
+    assert_eq!(app.get_current_project().tasks[0].duration(), 4);
     key(&mut app, KeyCode::Esc);
     assert!(!app.task_modal_open);
 }
 
 #[test]
-fn task_modal_start_date_respects_incomplete_dependencies() {
+fn task_modal_start_date_constraint_coexists_with_dependencies() {
     let mut app = app(vec![task(1, None, &[], 2), task(2, None, &[1], 1)]);
     app.focus_area = FocusArea::Tasks;
     app.table_state.select(Some(1));
@@ -607,22 +625,16 @@ fn task_modal_start_date_respects_incomplete_dependencies() {
     key(&mut app, KeyCode::Char('o'));
 
     key(&mut app, KeyCode::Enter);
-    assert_eq!(app.input_mode, InputMode::Normal);
-    assert_eq!(app.status_message, "Cannot edit Start Date: dependencies are not all finished.");
-
-    app.get_current_project_mut().tasks[0].progress = 100;
-    key(&mut app, KeyCode::Enter);
     assert!(app.date_picker.is_some());
     assert_eq!(app.input_mode, InputMode::Normal);
     key(&mut app, KeyCode::Char('i'));
     assert_eq!(app.input_mode, InputMode::Editing);
-    assert_eq!(app.input_buffer, "");
     app.input_buffer = "12/31/2027".into();
     key(&mut app, KeyCode::Enter);
     let task = &app.get_current_project().tasks[1];
-    assert_eq!(task.manual_start_date, NaiveDate::from_ymd_opt(2027, 12, 31));
-    assert!(task.dependencies.is_empty());
-    assert_eq!(app.status_message, "Dependencies cleared for task with manual start date.");
+    assert_eq!(task.start_date_constraint, Some(NaiveDate::from_ymd_opt(2027, 12, 31).unwrap()));
+    assert_eq!(task.start_date, NaiveDate::from_ymd_opt(2027, 12, 31));
+    assert_eq!(task.depend_on_constraints, BTreeSet::from([1]));
     assert_eq!(app.history.len(), 1);
     assert!(app.task_modal_open);
 }
@@ -630,7 +642,6 @@ fn task_modal_start_date_respects_incomplete_dependencies() {
 #[test]
 fn task_modal_edits_name_progress_dependencies_and_end_date() {
     let mut app = app(vec![task(1, None, &[], 3), task(2, None, &[], 2)]);
-    app.get_current_project_mut().tasks[1].manual_start_date = Some(date());
     app.focus_area = FocusArea::Tasks;
     app.table_state.select(Some(0));
     app.selected_task_field = TaskField::Name;
@@ -658,8 +669,8 @@ fn task_modal_edits_name_progress_dependencies_and_end_date() {
     app.input_buffer = "1, bogus".into();
     key(&mut app, KeyCode::Enter);
     let task = &app.get_current_project().tasks[1];
-    assert_eq!(task.dependencies, vec![1]);
-    assert_eq!(task.manual_start_date, None);
+    assert_eq!(task.depend_on_constraints, BTreeSet::from([1]));
+    assert_eq!(task.start_date_constraint, None);
     assert!(app.status_message.contains("Unknown dependency ID(s) ignored: bogus"));
 
     for _ in 0..3 {
@@ -671,7 +682,10 @@ fn task_modal_edits_name_progress_dependencies_and_end_date() {
     key(&mut app, KeyCode::Char('i'));
     app.input_buffer = "10/23/2026".into();
     key(&mut app, KeyCode::Enter);
-    assert_eq!(app.get_current_project().tasks[1].duration, 4);
+    let task2 = &app.get_current_project().tasks[1];
+    assert_eq!(task2.end_date_constraint, Some(NaiveDate::from_ymd_opt(2026, 10, 23).unwrap()));
+    assert_eq!(task2.start_date, NaiveDate::from_ymd_opt(2026, 10, 22));
+    assert_eq!(task2.duration(), 2);
 }
 
 #[test]
@@ -693,7 +707,7 @@ fn task_modal_renders_all_fields_when_columns_hidden_and_keeps_input_inside_moda
     let buffer = terminal.backend().buffer().clone();
     let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
     for label in [
-        "Outline ID", "Name", "Assigned To", "Manual Start Date", "Scheduled Start",
+        "Outline ID", "Name", "Assigned To", "Start Date", "Scheduled Start",
         "End Date", "Scheduled End", "Duration", "Progress", "Dependencies", "Link",
         "Parent", "Comment",
     ] {
@@ -722,10 +736,14 @@ fn all_date_editors_accept_configured_format_dates() {
     app.focus_area = FocusArea::Tasks; app.table_state.select(Some(0));
     app.selected_task_field = TaskField::StartDate; app.input_buffer = "12/31/2027".into();
     save_buffer_to_task(&mut app); app.recalculate_schedule();
-    assert_eq!(app.get_current_project().tasks[0].manual_start_date, Some(expected));
+    assert_eq!(app.get_current_project().tasks[0].start_date_constraint, Some(expected));
+    app.selected_task_field = TaskField::Duration; app.input_buffer = String::new();
+    save_buffer_to_task(&mut app);
+    assert_eq!(app.get_current_project().tasks[0].duration_constraint, None);
     app.selected_task_field = TaskField::EndDate; app.input_buffer = "01/02/2028".into();
     save_buffer_to_task(&mut app);
-    assert_eq!(app.get_current_project().tasks[0].duration, 3);
+    app.recalculate_schedule();
+    assert_eq!(app.get_current_project().tasks[0].duration(), 3);
     app.selected_task_field = TaskField::StartDate;
     load_buffer_for_editing(&mut app);
     assert_eq!(app.input_buffer, "12/31/2027");
@@ -1534,7 +1552,7 @@ fn date_picker_grid_respects_week_start() {
 }
 
 #[test]
-fn table_marks_manual_start_and_leaf_duration_and_clears_parent_manual_start() {
+fn table_marks_pinned_constraints_and_parent_pins_are_kept() {
     let mut app = app(vec![
         task(1, None, &[], 2),
         task(2, Some(1), &[], 3),
@@ -1542,79 +1560,65 @@ fn table_marks_manual_start_and_leaf_duration_and_clears_parent_manual_start() {
     ]);
     {
         let tasks = &mut app.get_current_project_mut().tasks;
-        tasks[0].manual_start_date = Some(date()); // stale parent value must be cleared
-        tasks[1].manual_start_date = Some(date()); // manual leaf start
+        tasks[0].start_date_constraint = Some(date());
+        tasks[1].start_date_constraint = Some(date());
     }
     app.recalculate_schedule();
     let parent = &app.get_current_project().tasks[0];
-    assert_eq!(parent.manual_start_date, None);
+    assert_eq!(parent.start_date_constraint, Some(date()));
     assert_eq!(parent.start_date, Some(date()));
 
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 30)).unwrap();
     terminal.draw(|frame| ui(frame, &mut app)).unwrap();
     let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
-    assert!(rendered.contains("10/17/2026*"), "manual child start should be marked");
+    assert!(rendered.contains("10/17/2026*"), "pinned parent and child starts should be marked");
     assert!(rendered.contains("10/20/2026"), "dependency-derived child start should render");
     assert!(!rendered.contains("10/20/2026*"), "calculated start must not be marked");
-    assert!(rendered.contains("3*"), "leaf duration is manually stored");
-    assert!(rendered.contains("1*"), "dependency-driven leaf duration is still stored");
-    assert!(!rendered.contains("4*"), "parent duration is derived from children");
+    assert!(rendered.contains("3*"), "leaf duration pin should be marked");
+    assert!(rendered.contains("1*"), "dependency-driven leaf duration pin should be marked");
+    assert!(!rendered.contains("4*"), "parent duration is derived when not pinned");
 }
 
 #[test]
-fn parent_derived_fields_are_blocked_in_table_and_modal() {
+fn parent_fields_are_editable_constraints() {
     let mut app = app(vec![task(1, None, &[], 2), task(2, Some(1), &[], 3)]);
     app.focus_area = FocusArea::Tasks;
     app.table_state.select(Some(0));
-    for (field, message) in [
-        (TaskField::EndDate, "End Date is derived from children; edit a child task."),
-        (TaskField::Duration, "Duration is derived from children; edit a child task."),
-    ] {
-        app.selected_task_field = field;
-        key(&mut app, KeyCode::Enter);
-        assert!(app.date_picker.is_none());
-        assert_eq!(app.input_mode, InputMode::Normal);
-        assert_eq!(app.status_message, message);
-    }
+
+    app.selected_task_field = TaskField::EndDate;
+    key(&mut app, KeyCode::Enter);
+    assert!(app.date_picker.is_some());
+    key(&mut app, KeyCode::Char('i'));
+    app.input_buffer = "10/25/2026".into();
+    key(&mut app, KeyCode::Enter);
+    let parent = &app.get_current_project().tasks[0];
+    assert_eq!(parent.end_date_constraint, Some(NaiveDate::from_ymd_opt(2026, 10, 25).unwrap()));
+    assert_eq!(parent.end_date, Some(NaiveDate::from_ymd_opt(2026, 10, 25).unwrap()));
+    assert_eq!(app.get_current_project().tasks[1].start_date, NaiveDate::from_ymd_opt(2026, 10, 23));
 
     app.selected_task_field = TaskField::Name;
     key(&mut app, KeyCode::Char('o'));
     assert!(app.task_modal_open);
-    for (field, message) in [
-        (TaskField::EndDate, "End Date is derived from children; edit a child task."),
-        (TaskField::Duration, "Duration is derived from children; edit a child task."),
-    ] {
-        app.task_modal_field = field;
-        key(&mut app, KeyCode::Enter);
-        assert!(app.date_picker.is_none());
-        assert_eq!(app.input_mode, InputMode::Normal);
-        assert_eq!(app.status_message, message);
-    }
-
-    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
-    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
-    let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
-    assert!(rendered.matches("(derived from children)").count() >= 2);
+    app.task_modal_field = TaskField::Duration;
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    assert_eq!(app.input_buffer, "");
+    key(&mut app, KeyCode::Esc);
 }
 
 #[test]
-fn parent_start_date_edit_shifts_whole_subtree() {
+fn parent_start_constraint_moves_flexible_children_and_rejects_conflicts() {
     let oct17 = date();
     let oct20 = NaiveDate::from_ymd_opt(2026, 10, 20).unwrap();
-    let nov1 = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
     let oct29 = NaiveDate::from_ymd_opt(2026, 10, 29).unwrap();
+    let oct30 = NaiveDate::from_ymd_opt(2026, 10, 30).unwrap();
     let mut app = app(vec![
-        task(1, None, &[], 2),
-        task(2, Some(1), &[], 3),
-        task(3, Some(1), &[2], 1),
-        task(4, Some(1), &[], 2),
+        task(1, None, &[], 1),
+        task(2, Some(1), &[], 2),
+        task(3, Some(1), &[], 1),
     ]);
-    app.get_current_project_mut().tasks[1].manual_start_date = Some(oct20);
-    app.recalculate_schedule();
-    // Parent spans child4 (project start Oct17) through child3 (Oct23).
     assert_eq!(app.get_current_project().tasks[0].start_date, Some(oct17));
-    assert_eq!(app.get_current_project().tasks[0].end_date, Some(NaiveDate::from_ymd_opt(2026, 10, 23).unwrap()));
-    assert_eq!(app.get_current_project().tasks[3].manual_start_date, None);
+    assert_eq!(app.get_current_project().tasks[0].end_date, Some(NaiveDate::from_ymd_opt(2026, 10, 18).unwrap()));
 
     app.focus_area = FocusArea::Tasks;
     app.table_state.select(Some(0));
@@ -1624,53 +1628,90 @@ fn parent_start_date_edit_shifts_whole_subtree() {
     assert_eq!(picker.highlighted, oct17);
     key(&mut app, KeyCode::Char('i'));
     assert_eq!(app.input_mode, InputMode::Editing);
-    assert_eq!(app.input_buffer, "10/17/2026");
     app.input_buffer = "10/29/2026".into();
     key(&mut app, KeyCode::Enter);
     assert!(app.date_picker.is_none());
 
     let tasks = &app.get_current_project().tasks;
-    assert_eq!(tasks[0].manual_start_date, None);
+    assert_eq!(tasks[0].start_date_constraint, Some(oct29));
     assert_eq!(tasks[0].start_date, Some(oct29));
-    assert_eq!(tasks[0].end_date, Some(NaiveDate::from_ymd_opt(2026, 11, 4).unwrap()));
-    assert_eq!(tasks[1].manual_start_date, Some(nov1));
-    assert_eq!(tasks[2].manual_start_date, None);
-    assert_eq!(tasks[2].start_date, Some(NaiveDate::from_ymd_opt(2026, 11, 4).unwrap()));
-    assert_eq!(tasks[3].manual_start_date, Some(oct29));
-    assert_eq!(tasks[3].start_date, Some(oct29));
+    assert_eq!(tasks[0].end_date, Some(oct30));
+    assert_eq!(tasks[1].start_date, Some(oct29));
+    assert_eq!(tasks[2].start_date, Some(oct29));
     assert_eq!(app.history.len(), 1);
     assert!(app.is_dirty);
 
     key(&mut app, KeyCode::Char('u'));
-    assert_eq!(app.get_current_project().tasks[1].manual_start_date, Some(oct20));
-    assert_eq!(app.get_current_project().tasks[3].manual_start_date, None);
+    assert_eq!(app.get_current_project().tasks[0].start_date_constraint, None);
     assert_eq!(app.get_current_project().tasks[0].start_date, Some(oct17));
+
+    app.get_current_project_mut().tasks[1].start_date_constraint = Some(oct20);
+    app.recalculate_schedule();
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::StartDate;
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('i'));
+    app.input_buffer = "10/29/2026".into();
+    key(&mut app, KeyCode::Enter);
+    assert!(app.date_picker.is_some());
+    assert!(app.status_message.contains("Constraint rejected"));
+    let parent = &app.get_current_project().tasks[0];
+    assert_eq!(parent.start_date_constraint, None);
+    assert_eq!(parent.start_date, Some(oct17));
+    assert_eq!(app.history.len(), 0);
+    key(&mut app, KeyCode::Esc);
 }
 
 #[test]
-fn clearing_parent_start_date_is_rejected_without_mutation() {
+fn clearing_parent_start_constraint_removes_pin() {
+    let moved = NaiveDate::from_ymd_opt(2026, 10, 22).unwrap();
     let mut app = app(vec![task(1, None, &[], 2), task(2, Some(1), &[], 3)]);
+    app.get_current_project_mut().tasks[0].start_date_constraint = Some(moved);
+    app.recalculate_schedule();
+    assert_eq!(app.get_current_project().tasks[0].start_date, Some(moved));
     app.focus_area = FocusArea::Tasks;
     app.table_state.select(Some(0));
     app.selected_task_field = TaskField::StartDate;
     key(&mut app, KeyCode::Enter);
     key(&mut app, KeyCode::Backspace);
-    assert!(app.date_picker.is_some());
-    assert_eq!(app.status_message, "Parent task start is derived from children; pick a date to shift them.");
-    assert_eq!(app.history.len(), 0);
-    assert!(!app.is_dirty);
+    assert!(app.date_picker.is_none());
+    assert_eq!(app.get_current_project().tasks[0].start_date_constraint, None);
+    assert_eq!(app.get_current_project().tasks[0].start_date, Some(date()));
+    assert_eq!(app.history.len(), 1);
+    assert!(app.is_dirty);
 }
 
 #[test]
-fn stale_parent_manual_start_is_normalized_on_load_and_save() {
+fn legacy_projects_migrate_to_constraints_and_drop_parent_derived_fields() {
     let file = TestData::new();
-    let mut data = app(vec![task(1, None, &[], 2), task(2, Some(1), &[], 3)]).all_projects;
-    data.projects[0].tasks[0].manual_start_date = Some(date());
-    let mut loaded = file.load(&data);
-    assert_eq!(loaded.get_current_project().tasks[0].manual_start_date, None);
+    let legacy = r#"{"projects":[{"project_name":"P","project_start_date":"2026-10-17","project_end_date":null,"day_offset":0,"tasks":[{"id":1,"name":"Parent","assigned_to":"T","duration":1,"progress":0,"dependencies":[],"manual_start_date":"2026-10-17","parent_id":null,"link":null,"comment":""},{"id":2,"name":"Child","assigned_to":"T","duration":3,"progress":0,"dependencies":[3],"manual_start_date":"2026-10-20","parent_id":1,"link":null,"comment":""},{"id":3,"name":"Root","assigned_to":"T","duration":2,"progress":0,"dependencies":[],"manual_start_date":null,"parent_id":null,"link":null,"comment":""}],"archived":false}],"active_project_index":0,"todo_list":[]}"#;
+    fs::write(file.path(), legacy).unwrap();
+    file.prepare_config();
+    let mut loaded = file.from_path().unwrap();
+    let tasks = &loaded.get_current_project().tasks;
+    let parent = tasks.iter().find(|t| t.name == "Parent").unwrap();
+    let child = tasks.iter().find(|t| t.name == "Child").unwrap();
+    let root = tasks.iter().find(|t| t.name == "Root").unwrap();
+    assert_eq!(parent.start_date_constraint, None, "legacy parent manual start is dropped");
+    assert_eq!(parent.duration_constraint, None, "legacy parent duration is dropped");
+    assert_eq!(parent.start_date, Some(NaiveDate::from_ymd_opt(2026, 10, 20).unwrap()));
+    assert_eq!(child.child_of_constraint, Some(parent.id));
+    assert_eq!(child.duration_constraint, Duration::try_days(3));
+    assert_eq!(child.start_date_constraint, Some(NaiveDate::from_ymd_opt(2026, 10, 20).unwrap()));
+    assert_eq!(child.depend_on_constraints, BTreeSet::from([root.id]));
+    assert_eq!(root.duration_constraint, Duration::try_days(2));
+    assert_eq!(child.start_date, NaiveDate::from_ymd_opt(2026, 10, 20));
+
     loaded.save_all_projects().unwrap();
-    let saved: AllProjectsData = serde_json::from_slice(&fs::read(file.path()).unwrap()).unwrap();
-    assert_eq!(saved.projects[0].tasks[0].manual_start_date, None);
+    let saved_text = fs::read_to_string(file.path()).unwrap();
+    assert!(saved_text.contains("start_date_constraint"));
+    assert!(saved_text.contains("depend_on_constraints"));
+    assert!(!saved_text.contains("manual_start_date"));
+    let saved: AllProjectsData = serde_json::from_str(&saved_text).unwrap();
+    let saved_parent = saved.projects[0].tasks.iter().find(|t| t.name == "Parent").unwrap();
+    assert_eq!(saved_parent.start_date_constraint, None);
+    assert_eq!(saved_parent.duration_constraint, None);
 }
 
 #[test]
@@ -1683,7 +1724,7 @@ fn date_picker_initial_highlight_matches_each_date_field() {
         let project = app.get_current_project_mut();
         project.project_start_date = project_start;
         project.project_end_date = Some(project_end);
-        project.tasks[0].manual_start_date = Some(manual_start);
+        project.tasks[0].start_date_constraint = Some(manual_start);
     }
     app.recalculate_schedule();
     app.table_state.select(Some(0));
@@ -1758,10 +1799,10 @@ fn date_picker_validation_failures_stay_open_without_mutating() {
         key(&mut app, KeyCode::Enter);
         assert!(app.date_picker.is_some());
         assert_eq!(app.input_mode, InputMode::Normal);
-        assert_eq!(app.get_current_project().tasks[0].duration, 3);
+        assert_eq!(app.get_current_project().tasks[0].duration(), 3);
         assert_eq!(app.history.len(), 0);
         assert!(!app.is_dirty);
-        assert_eq!(app.status_message, "End date must be on or after start date.");
+        assert_eq!(app.status_message, "Constraint rejected: constraints are unsatisfiable.");
         key(&mut app, KeyCode::Esc);
         assert!(app.date_picker.is_none());
     }
@@ -1771,14 +1812,23 @@ fn date_picker_validation_failures_stay_open_without_mutating() {
     blocked.table_state.select(Some(1));
     blocked.selected_task_field = TaskField::StartDate;
     key(&mut blocked, KeyCode::Enter);
+    assert!(blocked.date_picker.is_some());
+    key(&mut blocked, KeyCode::Char('i'));
+    blocked.input_buffer = "10/17/2026".into();
+    key(&mut blocked, KeyCode::Enter);
+    assert!(blocked.date_picker.is_some());
+    assert!(blocked.status_message.contains("Constraint rejected"));
+    assert_eq!(blocked.get_current_project().tasks[1].start_date_constraint, None);
+    assert_eq!(blocked.history.len(), 0);
+    key(&mut blocked, KeyCode::Esc);
+    key(&mut blocked, KeyCode::Esc);
     assert!(blocked.date_picker.is_none());
-    assert_eq!(blocked.status_message, "Cannot edit Start Date: dependencies are not all finished.");
 }
 
 #[test]
 fn date_picker_clear_commits_only_where_empty_is_valid() {
     let mut app = app(vec![task(1, None, &[], 3)]);
-    app.get_current_project_mut().tasks[0].manual_start_date = Some(date());
+    app.get_current_project_mut().tasks[0].start_date_constraint = Some(date());
     app.recalculate_schedule();
     app.focus_area = FocusArea::Tasks;
     app.table_state.select(Some(0));
@@ -1786,7 +1836,7 @@ fn date_picker_clear_commits_only_where_empty_is_valid() {
     key(&mut app, KeyCode::Enter);
     key(&mut app, KeyCode::Backspace);
     assert!(app.date_picker.is_none());
-    assert_eq!(app.get_current_project().tasks[0].manual_start_date, None);
+    assert_eq!(app.get_current_project().tasks[0].start_date_constraint, None);
     assert_eq!(app.history.len(), 1);
     assert!(app.is_dirty);
 
@@ -1810,13 +1860,14 @@ fn date_picker_clear_commits_only_where_empty_is_valid() {
     app.focus_area = FocusArea::Tasks;
     app.table_state.select(Some(0));
     app.selected_task_field = TaskField::EndDate;
+    app.get_current_project_mut().tasks[0].end_date_constraint = Some(NaiveDate::from_ymd_opt(2026, 10, 20).unwrap());
+    app.recalculate_schedule();
     key(&mut app, KeyCode::Enter);
     key(&mut app, KeyCode::Backspace);
-    assert!(app.date_picker.is_some());
-    assert!(app.status_message.contains("Invalid date"));
-    assert_eq!(app.get_current_project().tasks[0].duration, 3);
-    assert_eq!(app.history.len(), 2);
-    key(&mut app, KeyCode::Esc);
+    assert!(app.date_picker.is_none());
+    assert_eq!(app.get_current_project().tasks[0].end_date_constraint, None);
+    assert_eq!(app.get_current_project().tasks[0].duration(), 3);
+    assert_eq!(app.history.len(), 3);
 }
 
 #[test]
@@ -1883,7 +1934,7 @@ fn date_picker_inside_task_modal_returns_to_the_modal_field() {
     assert_eq!(app.input_mode, InputMode::Normal);
     assert_eq!(app.task_modal_field, TaskField::StartDate);
     let picked = add_days(date(), 1).unwrap();
-    assert_eq!(app.get_current_project().tasks[0].manual_start_date, Some(picked));
+    assert_eq!(app.get_current_project().tasks[0].start_date_constraint, Some(picked));
     assert_eq!(app.history.len(), 1);
 
     key(&mut app, KeyCode::Enter);
@@ -1893,7 +1944,7 @@ fn date_picker_inside_task_modal_returns_to_the_modal_field() {
     assert!(app.date_picker.is_none());
     assert!(app.task_modal_open);
     assert_eq!(app.task_modal_field, TaskField::StartDate);
-    assert_eq!(app.get_current_project().tasks[0].manual_start_date, Some(picked));
+    assert_eq!(app.get_current_project().tasks[0].start_date_constraint, Some(picked));
     assert_eq!(app.history.len(), 1);
 }
 
@@ -1928,4 +1979,41 @@ fn today_refreshes_from_local_time_on_event_dispatch() {
     app.today = date();
     key(&mut app, KeyCode::Esc);
     assert_eq!(app.today, Local::now().date_naive());
+}
+
+#[test]
+fn project_floor_edit_is_validated_atomically() {
+    let mut app = app(vec![task(1, None, &[], 1)]);
+    let original = app.get_current_project().project_start_date;
+    app.get_current_project_mut().tasks[0].start_date_constraint = Some(date());
+    app.recalculate_schedule();
+    app.focus_area = FocusArea::Project(ProjectField::StartDate);
+    app.input_buffer = "10/18/2026".into();
+    assert_eq!(save_buffer_to_task(&mut app), FieldSaveResult::Invalid);
+    assert_eq!(app.get_current_project().project_start_date, original);
+    assert_eq!(app.get_current_project().tasks[0].start_date, Some(date()));
+    assert!(app.status_message.contains("Constraint rejected"));
+
+    app.get_current_project_mut().tasks[0].start_date_constraint = None;
+    app.recalculate_schedule();
+    app.input_buffer = "10/18/2026".into();
+    assert_eq!(save_buffer_to_task(&mut app), FieldSaveResult::Changed);
+    assert_eq!(app.get_current_project().project_start_date, NaiveDate::from_ymd_opt(2026, 10, 18).unwrap());
+    assert_eq!(app.get_current_project().tasks[0].start_date, NaiveDate::from_ymd_opt(2026, 10, 18));
+}
+
+#[test]
+fn dependency_edit_rejects_infeasible_pin_without_mutation() {
+    let mut app = app(vec![task(1, None, &[], 2), task(2, None, &[], 1)]);
+    app.get_current_project_mut().tasks[1].start_date_constraint = Some(date());
+    app.recalculate_schedule();
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(1));
+    app.selected_task_field = TaskField::Dependencies;
+    app.input_buffer = "1".into();
+    assert_eq!(save_buffer_to_task(&mut app), FieldSaveResult::Invalid);
+    let task = &app.get_current_project().tasks[1];
+    assert!(task.depend_on_constraints.is_empty());
+    assert_eq!(task.start_date_constraint, Some(date()));
+    assert!(app.status_message.contains("Constraint rejected"));
 }

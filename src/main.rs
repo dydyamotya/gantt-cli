@@ -5,13 +5,14 @@ use crossterm::{
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
     ExecutableCommand,
 };
+use gantt_scheduling::{self as scheduling, ScheduleError};
 use ratatui::{
     layout::Flex,
     prelude::*,
     widgets::{block::*, *},
 };
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, stdout, Write};
@@ -23,16 +24,17 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 // --- DATA STRUCTURES ---
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 struct Task {
     id: u32,
     name: String,
     assigned_to: String,
-    duration: i64,
     progress: u8,
-    dependencies: Vec<u32>,
-    manual_start_date: Option<NaiveDate>,
-    parent_id: Option<u32>,
+    start_date_constraint: Option<NaiveDate>,
+    end_date_constraint: Option<NaiveDate>,
+    duration_constraint: Option<Duration>,
+    child_of_constraint: Option<u32>,
+    depend_on_constraints: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     link: Option<String>,
     #[serde(default)]
@@ -41,6 +43,96 @@ struct Task {
     start_date: Option<NaiveDate>,
     #[serde(skip)]
     end_date: Option<NaiveDate>,
+    #[serde(skip)]
+    legacy_duration: Option<i64>,
+    #[serde(skip)]
+    legacy_start_date: Option<NaiveDate>,
+}
+
+impl Task {
+    fn new_blank(id: u32, name: &str, assigned_to: &str) -> Self {
+        Self {
+            id,
+            name: name.to_string(),
+            assigned_to: assigned_to.to_string(),
+            progress: 0,
+            start_date_constraint: None,
+            end_date_constraint: None,
+            duration_constraint: Duration::try_days(1),
+            child_of_constraint: None,
+            depend_on_constraints: BTreeSet::new(),
+            link: None,
+            comment: String::new(),
+            start_date: None,
+            end_date: None,
+            legacy_duration: None,
+            legacy_start_date: None,
+        }
+    }
+
+    fn duration(&self) -> i64 {
+        match (self.start_date, self.end_date) {
+            (Some(start), Some(end)) => (end - start).num_days() + 1,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct TaskRaw {
+    id: u32,
+    name: String,
+    assigned_to: String,
+    #[serde(default)]
+    progress: u8,
+    #[serde(default)]
+    start_date_constraint: Option<NaiveDate>,
+    #[serde(default)]
+    end_date_constraint: Option<NaiveDate>,
+    #[serde(default)]
+    duration_constraint: Option<Duration>,
+    #[serde(default)]
+    child_of_constraint: Option<u32>,
+    #[serde(default)]
+    depend_on_constraints: Option<BTreeSet<u32>>,
+    #[serde(default)]
+    manual_start_date: Option<NaiveDate>,
+    #[serde(default)]
+    duration: Option<i64>,
+    #[serde(default)]
+    dependencies: Vec<u32>,
+    #[serde(default)]
+    parent_id: Option<u32>,
+    #[serde(default)]
+    link: Option<String>,
+    #[serde(default)]
+    comment: String,
+}
+
+impl<'de> Deserialize<'de> for Task {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = TaskRaw::deserialize(deserializer)?;
+        let legacy_start_date = if raw.start_date_constraint.is_some() { None } else { raw.manual_start_date };
+        let legacy_duration = if raw.duration_constraint.is_none() { raw.duration } else { None };
+        Ok(Task {
+            id: raw.id,
+            name: raw.name,
+            assigned_to: raw.assigned_to,
+            progress: raw.progress,
+            start_date_constraint: raw.start_date_constraint.or(legacy_start_date),
+            end_date_constraint: raw.end_date_constraint,
+            duration_constraint: raw.duration_constraint,
+            child_of_constraint: raw.child_of_constraint.or(raw.parent_id),
+            depend_on_constraints: raw.depend_on_constraints
+                .unwrap_or_else(|| raw.dependencies.into_iter().collect()),
+            link: raw.link,
+            comment: raw.comment,
+            start_date: None,
+            end_date: None,
+            legacy_duration,
+            legacy_start_date,
+        })
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -781,8 +873,15 @@ impl App {
             tasks: vec![],
             archived: false,
         };
-        default_project.tasks.push(Task { id: 1, name: "Requirement Gathering".into(), assigned_to: "Alice".into(), duration: 5, progress: 100, dependencies: vec![], manual_start_date: None, parent_id: None, link: None, comment: String::new(), start_date: None, end_date: None });
-        default_project.tasks.push(Task { id: 2, name: "UI/UX Design".into(), assigned_to: "Bob".into(), duration: 7, progress: 50, dependencies: vec![1], manual_start_date: None, parent_id: None, link: None, comment: String::new(), start_date: None, end_date: None });
+        let mut task1 = Task::new_blank(1, "Requirement Gathering", "Alice");
+        task1.progress = 100;
+        task1.duration_constraint = Duration::try_days(5);
+        let mut task2 = Task::new_blank(2, "UI/UX Design", "Bob");
+        task2.progress = 50;
+        task2.duration_constraint = Duration::try_days(7);
+        task2.depend_on_constraints.insert(1);
+        default_project.tasks.push(task1);
+        default_project.tasks.push(task2);
         
         self.all_projects.projects.push(default_project);
         self.current_project_index = self.all_projects.projects.len() - 1;
@@ -1100,8 +1199,8 @@ impl App {
 
     fn recalculate_schedule(&mut self) {
         self.next_task_id = self.get_current_project().tasks.iter().map(|t| t.id).max().unwrap_or(0).saturating_add(1);
-        if !compute_dates_for_project(self.get_current_project_mut()) {
-            self.status_message = "Some tasks could not be scheduled: check dependency cycles and date ranges.".to_string();
+        if let Err(error) = compute_dates_for_project(self.get_current_project_mut()) {
+            self.status_message = format!("Some tasks could not be scheduled: {}.", error);
         }
         self.normalize_selection();
     }
@@ -1476,13 +1575,13 @@ impl App {
 
     fn get_task_level(&self, task: &Task) -> u32 {
         let mut level = 0;
-        let mut current_parent_id = task.parent_id;
+        let mut current_parent_id = task.child_of_constraint;
         let tasks = &self.get_current_project().tasks;
 
         while let Some(parent_id) = current_parent_id {
             level += 1;
             if let Some(parent_task) = tasks.iter().find(|t| t.id == parent_id) {
-                current_parent_id = parent_task.parent_id;
+                current_parent_id = parent_task.child_of_constraint;
             } else {
                 break; // Parent task not found, break the loop
             }
@@ -1496,30 +1595,19 @@ impl App {
                 let tasks = &self.get_current_project().tasks;
                 let task_id = tasks[selected_index].id;
                 let new_parent_id = tasks[selected_index - 1].id;
-
-                // Prevent making a task its own parent
                 if task_id == new_parent_id {
                     return;
                 }
 
-                // Prevent creating circular dependencies (simplified check)
-                let mut current_parent_id = Some(new_parent_id);
-                while let Some(parent_id) = current_parent_id {
-                    if parent_id == task_id {
-                        return; // Circular dependency detected
-                    }
-                    let parent_task = tasks.iter().find(|t| t.id == parent_id);
-                    if let Some(parent) = parent_task {
-                        current_parent_id = parent.parent_id;
-                    } else {
-                        break;
-                    }
+                let mut candidate = self.get_current_project().clone();
+                candidate.tasks[selected_index].child_of_constraint = Some(new_parent_id);
+                reorder_task_tree(&mut candidate);
+                if let Err(error) = compute_dates_for_project(&mut candidate) {
+                    self.status_message = constraint_rejection_message(error);
+                    return;
                 }
-                
                 self.save_state_for_undo();
-                let tasks_mut = &mut self.get_current_project_mut().tasks;
-                tasks_mut[selected_index].parent_id = Some(new_parent_id);
-                reorder_task_tree(self.get_current_project_mut());
+                self.all_projects.projects[self.current_project_index] = candidate;
                 self.table_state.select(self.get_current_project().tasks.iter().position(|t| t.id == task_id));
                 self.recalculate_schedule();
             }
@@ -1528,48 +1616,34 @@ impl App {
 
     fn unindent_task(&mut self) {
         if let Some(selected_index) = self.table_state.selected() {
-            // Get immutable data first
             let current_project = self.get_current_project();
             if selected_index >= current_project.tasks.len() {
                 return; // Ensure selected_index is valid
             }
             let selected_task = &current_project.tasks[selected_index];
-
-            if let Some(parent_id) = selected_task.parent_id {
-                let task_id = selected_task.id;
-                let parent_task_parent_id = current_project.tasks
-                    .iter()
-                    .find(|t| t.id == parent_id)
-                    .and_then(|t| t.parent_id);
-                
-                // Now perform mutable operations
-                self.save_state_for_undo();
-                let tasks_mut = &mut self.get_current_project_mut().tasks;
-                tasks_mut[selected_index].parent_id = parent_task_parent_id;
-                reorder_task_tree(self.get_current_project_mut());
-                self.table_state.select(self.get_current_project().tasks.iter().position(|t| t.id == task_id));
-                self.recalculate_schedule();
+            let Some(parent_id) = selected_task.child_of_constraint else { return; };
+            let task_id = selected_task.id;
+            let parent_task_parent_id = current_project.tasks
+                .iter()
+                .find(|t| t.id == parent_id)
+                .and_then(|t| t.child_of_constraint);
+            let mut candidate = current_project.clone();
+            candidate.tasks[selected_index].child_of_constraint = parent_task_parent_id;
+            reorder_task_tree(&mut candidate);
+            if let Err(error) = compute_dates_for_project(&mut candidate) {
+                self.status_message = constraint_rejection_message(error);
+                return;
             }
+            self.save_state_for_undo();
+            self.all_projects.projects[self.current_project_index] = candidate;
+            self.table_state.select(self.get_current_project().tasks.iter().position(|t| t.id == task_id));
+            self.recalculate_schedule();
         }
     }
 
     fn add_new_top_level_task(&mut self) {
         self.save_state_for_undo();
-        let new_task = Task {
-            id: self.next_task_id, // Renumbered after insertion
-            name: "New Task".into(),
-            assigned_to: "Unassigned".into(),
-            duration: 1,
-            progress: 0,
-            dependencies: vec![],
-            manual_start_date: None,
-
-            parent_id: None, // Top-level
-            link: None,
-            comment: String::new(),
-            start_date: None,
-            end_date: None,
-        };
+        let new_task = Task::new_blank(self.next_task_id, "New Task", "Unassigned");
 
         let current_project = self.get_current_project_mut();
         current_project.tasks.push(new_task); // Add to the end of the list
@@ -1589,32 +1663,20 @@ impl App {
         
         let (parent_id_for_new_task, insert_index, parent_start_date) = if let Some(selected_index) = self.table_state.selected() {
             let selected_task = &self.get_current_project().tasks[selected_index];
-            let parent_start = if let Some(p_id) = selected_task.parent_id {
+            let parent_start = if let Some(p_id) = selected_task.child_of_constraint {
                 self.get_current_project().tasks.iter().find(|t| t.id == p_id).and_then(|t| t.start_date)
             } else {
                 None // No parent, so no default start date from parent
             };
-            (selected_task.parent_id, self.get_contiguous_family_range(selected_index).end, parent_start)
+            (selected_task.child_of_constraint, self.get_contiguous_family_range(selected_index).end, parent_start)
         } else {
             // If nothing is selected, add a top-level task at the end
             (None, self.get_current_project().tasks.len(), None)
         };
 
-        let new_task = Task {
-            id: self.next_task_id, // Renumbered after insertion
-            name: "New Task".into(),
-            assigned_to: "Unassigned".into(),
-            duration: 1,
-            progress: 0,
-            dependencies: vec![],
-            manual_start_date: parent_start_date,
-
-            parent_id: parent_id_for_new_task,
-            link: None,
-            comment: String::new(),
-            start_date: None,
-            end_date: None,
-        };
+        let mut new_task = Task::new_blank(self.next_task_id, "New Task", "Unassigned");
+        new_task.child_of_constraint = parent_id_for_new_task;
+        new_task.start_date_constraint = parent_start_date;
 
         let current_project = self.get_current_project_mut();
         current_project.tasks.insert(insert_index, new_task);
@@ -1633,11 +1695,11 @@ impl App {
 
         for (i, task) in tasks.iter().enumerate() {
             let level = self.get_task_level(task);
-            if let Some(parent_id) = task.parent_id {
+            if let Some(parent_id) = task.child_of_constraint {
                 if let Some(parent_display_id) = task_display_ids.get(&parent_id) {
                     // Find how many siblings with a smaller index this task has.
                     let siblings_before = tasks.iter().take(i)
-                        .filter(|t| t.parent_id == Some(parent_id))
+                        .filter(|t| t.child_of_constraint == Some(parent_id))
                         .count();
                     
                     let part = if level % 2 == 1 {
@@ -1657,7 +1719,7 @@ impl App {
             } else {
                 // Top-level task.
                 let top_level_before = tasks.iter().take(i)
-                    .filter(|t| t.parent_id.is_none())
+                    .filter(|t| t.child_of_constraint.is_none())
                     .count();
                 task_display_ids.insert(task.id, (top_level_before + 1).to_string());
             }
@@ -1771,8 +1833,8 @@ fn renumber_tasks(project: &mut ProjectData) {
         .map(|(index, task)| (task.id, (index + 1) as u32)).collect();
     for (index, task) in project.tasks.iter_mut().enumerate() {
         task.id = (index + 1) as u32;
-        task.parent_id = task.parent_id.and_then(|id| ids.get(&id).copied());
-        task.dependencies = task.dependencies.iter().filter_map(|id| ids.get(id).copied()).collect();
+        task.child_of_constraint = task.child_of_constraint.and_then(|id| ids.get(&id).copied());
+        task.depend_on_constraints = task.depend_on_constraints.iter().filter_map(|id| ids.get(id).copied()).collect();
     }
 }
 
@@ -1780,7 +1842,7 @@ fn reorder_task_tree(project: &mut ProjectData) {
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut roots = Vec::new();
     for task in &project.tasks {
-        if let Some(parent) = task.parent_id { children.entry(parent).or_default().push(task.id); }
+        if let Some(parent) = task.child_of_constraint { children.entry(parent).or_default().push(task.id); }
         else { roots.push(task.id); }
     }
     let mut tasks: HashMap<u32, Task> = std::mem::take(&mut project.tasks).into_iter().map(|t| (t.id, t)).collect();
@@ -1793,94 +1855,112 @@ fn reorder_task_tree(project: &mut ProjectData) {
     }
 }
 
+fn constraint_rejection_message(error: ScheduleError) -> String {
+    format!("Constraint rejected: {}.", error)
+}
+
+fn to_scheduling_task(task: &Task) -> scheduling::Task {
+    let mut result = scheduling::Task::new(scheduling::TaskId(task.id as usize));
+    result.start_date_constraint = task.start_date_constraint;
+    result.end_date_constraint = task.end_date_constraint;
+    result.duration_constraint = task.duration_constraint;
+    result.child_of_constraint = task.child_of_constraint.map(|id| scheduling::TaskId(id as usize));
+    result.depend_on_constraints = task.depend_on_constraints.iter()
+        .map(|&id| scheduling::TaskId(id as usize))
+        .collect();
+    result
+}
+
+fn solve_project(project: &ProjectData) -> Result<scheduling::Schedule, ScheduleError> {
+    let tasks: Vec<scheduling::Task> = project.tasks.iter().map(to_scheduling_task).collect();
+    scheduling::solve(&tasks, project.project_start_date)
+}
+
+fn assign_schedule(project: &mut ProjectData, schedule: &scheduling::Schedule) {
+    for task in &mut project.tasks {
+        let scheduled = schedule.get(scheduling::TaskId(task.id as usize));
+        task.start_date = scheduled.map(|s| s.start_date);
+        task.end_date = scheduled.map(|s| s.end_date);
+    }
+}
+
+fn clear_dates(project: &mut ProjectData) {
+    for task in &mut project.tasks {
+        task.start_date = None;
+        task.end_date = None;
+    }
+}
+
+fn compute_dates_for_project(project: &mut ProjectData) -> Result<(), ScheduleError> {
+    match solve_project(project) {
+        Ok(schedule) => {
+            assign_schedule(project, &schedule);
+            Ok(())
+        }
+        Err(error) => {
+            clear_dates(project);
+            Err(error)
+        }
+    }
+}
+
+fn migrate_project_constraints(project: &mut ProjectData) -> io::Result<()> {
+    let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message.to_string());
+    let mut ids = HashSet::new();
+    for task in &project.tasks {
+        if !ids.insert(task.id) { return Err(invalid("Duplicate task IDs in the data file.")); }
+    }
+    for task in &project.tasks {
+        if let Some(parent) = task.child_of_constraint {
+            if !ids.contains(&parent) { return Err(invalid("A task refers to a missing parent.")); }
+        }
+        if task.depend_on_constraints.iter().any(|id| !ids.contains(id)) {
+            return Err(invalid("A task refers to a missing dependency."));
+        }
+    }
+
+    let parent_ids: HashSet<u32> = project.tasks.iter()
+        .filter_map(|task| task.child_of_constraint)
+        .collect();
+    for task in &mut project.tasks {
+        task.progress = task.progress.min(100);
+        if parent_ids.contains(&task.id) {
+            if task.legacy_start_date.is_some() {
+                task.start_date_constraint = None;
+            }
+            if task.legacy_duration.is_some() {
+                task.duration_constraint = None;
+            }
+        } else if let Some(days) = task.legacy_duration.take() {
+            let duration = if days >= 1 { Duration::try_days(days) } else { None };
+            let Some(duration) = duration else {
+                return Err(invalid("A task duration is invalid or exceeds the supported date range."));
+            };
+            if task.duration_constraint.is_none() {
+                task.duration_constraint = Some(duration);
+            }
+        }
+        task.legacy_duration = None;
+        task.legacy_start_date = None;
+    }
+
+    solve_project(project)
+        .map(|_| ())
+        .map_err(|error| invalid(&format!("Invalid project constraints: {error}")))
+}
+
 fn validate_loaded_data(data: &mut AllProjectsData) -> io::Result<()> {
-    let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+    let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message.to_string());
     if data.projects.is_empty() { return Err(invalid("The data file contains no projects.")); }
     if data.active_project_index >= data.projects.len() { return Err(invalid("The active project index is out of bounds.")); }
     for project in &mut data.projects {
-        let mut tasks = HashMap::new();
-        for task in &project.tasks {
-            if tasks.insert(task.id, task).is_some() { return Err(invalid("Duplicate task IDs in the data file.")); }
-            if task_end(task.manual_start_date.unwrap_or(project.project_start_date), task.duration).is_none() {
-                return Err(invalid("A task duration is invalid or exceeds the supported date range."));
-            }
-        }
-        for task in &project.tasks {
-            if task.dependencies.iter().any(|id| !tasks.contains_key(id)) { return Err(invalid("A task refers to a missing dependency.")); }
-            let mut seen = HashSet::new();
-            let mut parent = task.parent_id;
-            seen.insert(task.id);
-            while let Some(id) = parent {
-                if !seen.insert(id) { return Err(invalid("A task hierarchy contains a parent cycle.")); }
-                parent = tasks.get(&id).ok_or_else(|| invalid("A task refers to a missing parent."))?.parent_id;
-            }
-        }
-        for task in &mut project.tasks { task.progress = task.progress.min(100); }
+        migrate_project_constraints(project)?;
         reorder_task_tree(project);
         renumber_tasks(project);
+        compute_dates_for_project(project)
+            .map_err(|error| invalid(&format!("Invalid project constraints after normalization: {error}")))?;
     }
     Ok(())
-}
-
-// A parent cannot finish until its children finish. Treat those edges like
-// dependency edges so downstream tasks use the final, expanded parent dates.
-fn compute_dates_for_project(project: &mut ProjectData) -> bool {
-    let count = project.tasks.len();
-    let indices: HashMap<u32, usize> = project.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
-    let mut children = vec![Vec::new(); count];
-    for (index, task) in project.tasks.iter().enumerate() {
-        if let Some(parent) = task.parent_id.and_then(|id| indices.get(&id)) { children[*parent].push(index); }
-    }
-    let mut dependants = vec![Vec::new(); count];
-    let mut pending_count = vec![0; count];
-    for (index, task) in project.tasks.iter().enumerate() {
-        let mut prerequisites: HashSet<usize> = task.dependencies.iter().filter_map(|id| indices.get(id).copied()).collect();
-        prerequisites.extend(children[index].iter().copied());
-        pending_count[index] = prerequisites.len();
-        for prerequisite in prerequisites { dependants[prerequisite].push(index); }
-    }
-    for (index, task) in project.tasks.iter_mut().enumerate() {
-        task.start_date = None;
-        task.end_date = None;
-        // Parent dates and duration are derived from their children, so a
-        // stored manual start would be a phantom value.
-        if !children[index].is_empty() {
-            task.manual_start_date = None;
-        }
-    }
-    let mut ready: VecDeque<usize> = pending_count.iter().enumerate()
-        .filter_map(|(i, n)| if *n == 0 { Some(i) } else { None }).collect();
-    while let Some(index) = ready.pop_front() {
-        let task = &project.tasks[index];
-        let dates = if !children[index].is_empty() {
-            let child_dates: Option<Vec<_>> = children[index].iter().map(|i| {
-                let child = &project.tasks[*i];
-                Some((child.start_date?, child.end_date?))
-            }).collect();
-            child_dates.and_then(|dates| Some((dates.iter().map(|d| d.0).min()?, dates.iter().map(|d| d.1).max()?)))
-        } else {
-            let start = if task.dependencies.is_empty() {
-                Some(task.manual_start_date.unwrap_or(project.project_start_date))
-            } else {
-                let ends: Option<Vec<_>> = task.dependencies.iter().map(|id| {
-                    project.tasks[*indices.get(id)?].end_date
-                }).collect();
-                ends.and_then(|ends| ends.into_iter().max()).and_then(|end| add_days(end, 1))
-            };
-            start.and_then(|start| Some((start, task_end(start, task.duration)?)))
-        };
-        if let Some((start, end)) = dates {
-            let task = &mut project.tasks[index];
-            task.start_date = Some(start);
-            task.end_date = Some(end);
-            if !children[index].is_empty() { task.duration = (end - start).num_days() + 1; }
-        }
-        for dependant in &dependants[index] {
-            pending_count[*dependant] -= 1;
-            if pending_count[*dependant] == 0 { ready.push_back(*dependant); }
-        }
-    }
-    project.tasks.iter().all(|task| task.start_date.is_some() && task.end_date.is_some())
 }
 
 // --- MAIN ---
@@ -2137,23 +2217,11 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
             if let Some(selected_index) = app.table_state.selected() {
                 let parent_task = &app.get_current_project().tasks[selected_index];
                 let parent_id = parent_task.id;
-                let parent_start_date = parent_task.start_date; // Get parent's start date
-
-                let new_task_index = app.add_task(Task { 
-                    id: 0, 
-                    name: "New Sub-task".into(), 
-                    assigned_to: "Unassigned".into(), 
-                    duration: 1, 
-                    progress: 0, 
-                    dependencies: vec![], 
-                    manual_start_date: parent_start_date, 
-        
-                    parent_id: Some(parent_id),
-                    link: None,
-                    comment: String::new(),
-                    start_date: None,
-                    end_date: None
-                });
+                let parent_start_date = parent_task.start_date;
+                let mut new_task = Task::new_blank(0, "New Sub-task", "Unassigned");
+                new_task.child_of_constraint = Some(parent_id);
+                new_task.start_date_constraint = parent_start_date;
+                let new_task_index = app.add_task(new_task);
                 app.table_state.select(Some(new_task_index));
                 app.focus_area = FocusArea::Tasks;
                 app.selected_task_field = TaskField::Name;
@@ -2222,9 +2290,7 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 }
                 FocusArea::Tasks => {
                     if let Some(selected_index) = app.table_state.selected() {
-                        if let Some(message) = task_field_edit_error(app, selected_index, app.selected_task_field) {
-                            app.status_message = message;
-                        } else {
+                        if app.get_current_project().tasks.get(selected_index).is_some() {
                             match app.selected_task_field {
                                 TaskField::StartDate | TaskField::EndDate => {
                                     open_date_picker(app, DatePickerTarget::Task(app.selected_task_field));
@@ -2373,8 +2439,8 @@ fn initial_date_picker_date(app: &App, target: DatePickerTarget) -> NaiveDate {
         DatePickerTarget::Task(field) => {
             let task = app.table_state.selected().and_then(|index| project.tasks.get(index));
             match (field, task) {
-                (TaskField::StartDate, Some(task)) => task.manual_start_date.or(task.start_date).unwrap_or(app.today),
-                (TaskField::EndDate, Some(task)) => task.end_date.or(task.start_date).unwrap_or(app.today),
+                (TaskField::StartDate, Some(task)) => task.start_date_constraint.or(task.start_date).unwrap_or(app.today),
+                (TaskField::EndDate, Some(task)) => task.end_date_constraint.or(task.end_date).or(task.start_date).unwrap_or(app.today),
                 _ => app.today,
             }
         }
@@ -2560,91 +2626,6 @@ fn handle_todo_modal_normal(app: &mut App, key: KeyEvent) {
     }
 }
 
-fn task_is_parent(tasks: &[Task], task_id: u32) -> bool {
-    tasks.iter().any(|task| task.parent_id == Some(task_id))
-}
-
-fn task_start_is_manual(task: &Task, is_parent: bool) -> bool {
-    !is_parent && task.dependencies.is_empty() && task.manual_start_date.is_some()
-}
-
-fn task_field_edit_error(app: &App, task_index: usize, field: TaskField) -> Option<String> {
-    if task_field_is_editable(app, task_index, field) {
-        return None;
-    }
-    let project = app.get_current_project();
-    if let Some(task) = project.tasks.get(task_index) {
-        if task_is_parent(&project.tasks, task.id) && matches!(field, TaskField::EndDate | TaskField::Duration) {
-            let label = match field {
-                TaskField::EndDate => "End Date",
-                TaskField::Duration => "Duration",
-                _ => "",
-            };
-            return Some(format!("{} is derived from children; edit a child task.", label));
-        }
-    }
-    Some("Cannot edit Start Date: dependencies are not all finished.".to_string())
-}
-
-fn task_field_is_editable(app: &App, task_index: usize, field: TaskField) -> bool {
-    let current_project = app.get_current_project();
-    let Some(task) = current_project.tasks.get(task_index) else {
-        return false;
-    };
-    if task_is_parent(&current_project.tasks, task.id) {
-        // A parent's Start Date is an entry point for shifting its subtree;
-        // End Date and Duration are strictly derived.
-        return field != TaskField::EndDate && field != TaskField::Duration;
-    }
-    if field != TaskField::StartDate {
-        return true;
-    }
-    task.dependencies.is_empty() || task.dependencies.iter().all(|dep_id| {
-        current_project.tasks.iter()
-            .find(|t| t.id == *dep_id)
-            .map_or(false, |t| t.progress == 100)
-    })
-}
-
-// Shift every leaf descendant that is not dependency-driven by `delta_days`.
-// Nested parents stay derived, and dependency-driven tasks follow their
-// shifted prerequisites during the normal recalculation.
-fn shift_task_subtree(project: &mut ProjectData, parent_id: u32, delta_days: i64) -> Result<bool, String> {
-    let mut subtree_ids = HashSet::new();
-    subtree_ids.insert(parent_id);
-    loop {
-        let mut added = false;
-        for task in &project.tasks {
-            if let Some(pid) = task.parent_id {
-                if subtree_ids.contains(&pid) && subtree_ids.insert(task.id) {
-                    added = true;
-                }
-            }
-        }
-        if !added { break; }
-    }
-    let parent_ids: HashSet<u32> = project.tasks.iter().filter_map(|t| t.parent_id).collect();
-    let mut updates: Vec<(usize, NaiveDate)> = Vec::new();
-    for (index, task) in project.tasks.iter().enumerate() {
-        if task.id == parent_id || !subtree_ids.contains(&task.id) { continue; }
-        if parent_ids.contains(&task.id) || !task.dependencies.is_empty() { continue; }
-        let base = task.manual_start_date.or(task.start_date);
-        let Some(base) = base else { continue; };
-        let Some(shifted) = add_days(base, delta_days) else {
-            return Err("Cannot shift child tasks: date is out of the supported range.".to_string());
-        };
-        if task_end(shifted, task.duration).is_none() {
-            return Err("Cannot shift child tasks: date is out of the supported range.".to_string());
-        }
-        updates.push((index, shifted));
-    }
-    if updates.is_empty() { return Ok(false); }
-    for (index, date) in updates {
-        project.tasks[index].manual_start_date = Some(date);
-    }
-    Ok(true)
-}
-
 fn move_task_modal_field(app: &mut App, delta: i32) {
     let current = TASK_FIELDS.iter().position(|&field| field == app.task_modal_field).unwrap_or(0);
     let next = (current as i32 + delta).clamp(0, TASK_FIELDS.len() as i32 - 1) as usize;
@@ -2678,10 +2659,6 @@ fn handle_task_modal_normal(app: &mut App, key: KeyEvent) {
                     return;
                 }
                 let field = app.task_modal_field;
-                if let Some(message) = task_field_edit_error(app, index, field) {
-                    app.status_message = message;
-                    return;
-                }
                 match field {
                     TaskField::StartDate | TaskField::EndDate => {
                         open_date_picker(app, DatePickerTarget::Task(field));
@@ -2777,12 +2754,29 @@ fn handle_editing_mode(app: &mut App, key: KeyEvent) {
             buffer.truncate(last_word_start);
         }
         KeyCode::Enter => {
-            app.save_state_for_undo();
-            save_buffer_to_task(app);
-            app.is_dirty = true;
-            app.input_mode = InputMode::Normal;
-            app.input_buffer.clear();
-            app.recalculate_schedule();
+            let mut snapshot_projects = app.all_projects.clone();
+            snapshot_projects.active_project_index = app.current_project_index;
+            let snapshot_deleted = app.deleted_projects.clone();
+            let snapshot_config = app.config.clone();
+            match save_buffer_to_task(app) {
+                FieldSaveResult::Changed => {
+                    app.history.push(HistoryState {
+                        all_projects: snapshot_projects,
+                        deleted_projects: snapshot_deleted,
+                        config: snapshot_config,
+                    });
+                    app.redo_history.clear();
+                    app.is_dirty = true;
+                    app.input_mode = InputMode::Normal;
+                    app.input_buffer.clear();
+                    app.recalculate_schedule();
+                }
+                FieldSaveResult::Unchanged => {
+                    app.input_mode = InputMode::Normal;
+                    app.input_buffer.clear();
+                }
+                FieldSaveResult::Invalid => {}
+            }
         }
         KeyCode::Esc => {
             if app.editing_todo_name {
@@ -2966,24 +2960,17 @@ fn task_field_edit_text(app: &App, task_index: usize, field: TaskField) -> Strin
     match field {
         TaskField::Name => task.name.clone(),
         TaskField::AssignedTo => task.assigned_to.clone(),
-        TaskField::Duration => task.duration.to_string(),
+        TaskField::Duration => task.duration_constraint.map(|d| d.num_days().to_string()).unwrap_or_default(),
         TaskField::Progress => task.progress.to_string(),
         TaskField::Dependencies => {
             let display_ids = app.generate_task_display_ids();
-            task.dependencies.iter()
+            task.depend_on_constraints.iter()
                 .map(|dep_id| display_ids.get(dep_id).cloned().unwrap_or_else(|| "?".to_string()))
                 .collect::<Vec<_>>()
                 .join(", ")
         }
-        TaskField::EndDate => task.end_date.map_or("".to_string(), |d| format_date_input(d, date_format)),
-        TaskField::StartDate => {
-            let date = if task_is_parent(&project.tasks, task.id) {
-                task.start_date
-            } else {
-                task.manual_start_date
-            };
-            date.map_or("".to_string(), |d| format_date_input(d, date_format))
-        }
+        TaskField::EndDate => task.end_date_constraint.map_or("".to_string(), |d| format_date_input(d, date_format)),
+        TaskField::StartDate => task.start_date_constraint.map_or("".to_string(), |d| format_date_input(d, date_format)),
         TaskField::Link => task.link.clone().unwrap_or_default(),
         TaskField::Comment => task.comment.clone(),
     }
@@ -3044,12 +3031,29 @@ fn apply_project_date_input(app: &mut App, field: ProjectField, input: &str) -> 
                 app.status_message = invalid_date_message;
                 return FieldSaveResult::Invalid;
             };
-            let project = app.get_current_project_mut();
-            if project.project_start_date == date {
-                FieldSaveResult::Unchanged
-            } else {
-                project.project_start_date = date;
-                FieldSaveResult::Changed
+            let result = {
+                let project = app.get_current_project_mut();
+                if project.project_start_date == date {
+                    Ok(FieldSaveResult::Unchanged)
+                } else {
+                    let old_start = project.project_start_date;
+                    project.project_start_date = date;
+                    match compute_dates_for_project(project) {
+                        Ok(()) => Ok(FieldSaveResult::Changed),
+                        Err(error) => {
+                            project.project_start_date = old_start;
+                            let _ = compute_dates_for_project(project);
+                            Err(error)
+                        }
+                    }
+                }
+            };
+            match result {
+                Ok(result) => result,
+                Err(error) => {
+                    app.status_message = constraint_rejection_message(error);
+                    FieldSaveResult::Invalid
+                }
             }
         }
         ProjectField::EndDate => {
@@ -3122,6 +3126,19 @@ fn apply_date_picker_input(app: &mut App, input: &str) -> FieldSaveResult {
     result
 }
 
+fn commit_task_constraint_edit(app: &mut App, old_tasks: Vec<Task>) -> bool {
+    let result = compute_dates_for_project(app.get_current_project_mut());
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            app.get_current_project_mut().tasks = old_tasks;
+            let _ = compute_dates_for_project(app.get_current_project_mut());
+            app.status_message = constraint_rejection_message(error);
+            false
+        }
+    }
+}
+
 fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: &str) -> FieldSaveResult {
     let date_format = app.config.date_format.clone();
     let invalid_date_message = format!("Invalid date. Expected format {} or 'today'.", date_format);
@@ -3132,7 +3149,7 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
             let task_ids: HashSet<u32> = app.get_current_project().tasks.iter().map(|task| task.id).collect();
 
             let mut invalid_entries: Vec<String> = Vec::new();
-            let new_deps: Vec<u32> = input.split(',')
+            let new_deps: BTreeSet<u32> = input.split(',')
                 .filter_map(|s| {
                     let trimmed = s.trim();
                     if trimmed.is_empty() { return None; }
@@ -3152,113 +3169,71 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
                 app.status_message = format!("Unknown dependency ID(s) ignored: {}", invalid_entries.join(", "));
             }
 
+            let old_tasks = app.get_current_project().tasks.clone();
             let task = &mut app.get_current_project_mut().tasks[index];
-            let old_deps = task.dependencies.clone();
-            let old_manual_start = task.manual_start_date;
-            task.dependencies = new_deps;
-            if !task.dependencies.is_empty() {
-                task.manual_start_date = None;
-            }
-            if task.dependencies == old_deps && task.manual_start_date == old_manual_start {
+            if task.depend_on_constraints == new_deps {
                 FieldSaveResult::Unchanged
             } else {
-                FieldSaveResult::Changed
+                task.depend_on_constraints = new_deps;
+                if commit_task_constraint_edit(app, old_tasks) {
+                    FieldSaveResult::Changed
+                } else {
+                    FieldSaveResult::Invalid
+                }
             }
         }
         TaskField::EndDate => {
-            let start_date = app.get_current_project().tasks[index].start_date;
+            if input.trim().is_empty() {
+                let old_tasks = app.get_current_project().tasks.clone();
+                let task = &mut app.get_current_project_mut().tasks[index];
+                if task.end_date_constraint.is_none() {
+                    return FieldSaveResult::Unchanged;
+                }
+                task.end_date_constraint = None;
+                return if commit_task_constraint_edit(app, old_tasks) { FieldSaveResult::Changed } else { FieldSaveResult::Invalid };
+            }
             let Some(end) = parse_date_input(input, &date_format) else {
                 app.status_message = invalid_date_message;
                 return FieldSaveResult::Invalid;
             };
-            let Some(start) = start_date else {
-                app.status_message = "Cannot set end date: task has no start date yet.".to_string();
-                return FieldSaveResult::Invalid;
-            };
-            let new_duration = (end - start).num_days() + 1;
-            if new_duration >= 1 {
-                let task = &mut app.get_current_project_mut().tasks[index];
-                let old_duration = task.duration;
-                task.duration = new_duration;
-                if old_duration == new_duration {
-                    FieldSaveResult::Unchanged
-                } else {
-                    FieldSaveResult::Changed
-                }
+            let old_tasks = app.get_current_project().tasks.clone();
+            let task = &mut app.get_current_project_mut().tasks[index];
+            if task.end_date_constraint == Some(end) {
+                FieldSaveResult::Unchanged
             } else {
-                app.status_message = "End date must be on or after start date.".to_string();
-                FieldSaveResult::Invalid
+                task.end_date_constraint = Some(end);
+                if commit_task_constraint_edit(app, old_tasks) {
+                    FieldSaveResult::Changed
+                } else {
+                    FieldSaveResult::Invalid
+                }
             }
         }
         TaskField::StartDate => {
-            let is_parent = {
-                let project = app.get_current_project();
-                project.tasks.get(index).map_or(false, |task| task_is_parent(&project.tasks, task.id))
-            };
-            if is_parent {
-                if input.is_empty() {
-                    app.status_message = "Parent task start is derived from children; pick a date to shift them.".to_string();
-                    return FieldSaveResult::Invalid;
-                }
-                let Some(new_start) = parse_date_input(input, &date_format) else {
-                    app.status_message = invalid_date_message;
-                    return FieldSaveResult::Invalid;
-                };
-                let (parent_id, old_start) = {
-                    let project = app.get_current_project();
-                    let task = &project.tasks[index];
-                    (task.id, task.start_date)
-                };
-                let Some(old_start) = old_start else {
-                    app.status_message = "Cannot shift parent task: it has no computed start date.".to_string();
-                    return FieldSaveResult::Invalid;
-                };
-                let delta = (new_start - old_start).num_days();
-                if delta == 0 {
+            if input.trim().is_empty() {
+                let old_tasks = app.get_current_project().tasks.clone();
+                let task = &mut app.get_current_project_mut().tasks[index];
+                if task.start_date_constraint.is_none() {
                     return FieldSaveResult::Unchanged;
                 }
-                return match shift_task_subtree(app.get_current_project_mut(), parent_id, delta) {
-                    Ok(true) => {
-                        app.status_message = format!("Shifted child tasks by {} day(s).", delta);
-                        FieldSaveResult::Changed
-                    }
-                    Ok(false) => FieldSaveResult::Unchanged,
-                    Err(message) => {
-                        app.status_message = message;
-                        FieldSaveResult::Invalid
-                    }
-                };
+                task.start_date_constraint = None;
+                return if commit_task_constraint_edit(app, old_tasks) { FieldSaveResult::Changed } else { FieldSaveResult::Invalid };
             }
-            if input.is_empty() {
-                let task = &mut app.get_current_project_mut().tasks[index];
-                let old_manual_start = task.manual_start_date;
-                task.manual_start_date = None;
-                if old_manual_start.is_none() {
-                    FieldSaveResult::Unchanged
-                } else {
-                    FieldSaveResult::Changed
-                }
-            } else if let Some(new_start) = parse_date_input(input, &date_format) {
-                let (changed, had_deps) = {
-                    let task = &mut app.get_current_project_mut().tasks[index];
-                    let old_manual_start = task.manual_start_date;
-                    let old_deps = task.dependencies.clone();
-                    task.manual_start_date = Some(new_start);
-                    let had_deps = !task.dependencies.is_empty();
-                    task.dependencies.clear();
-                    (task.manual_start_date != old_manual_start || task.dependencies != old_deps, had_deps)
-                };
-                if had_deps {
-                    app.status_message = "Dependencies cleared for task with manual start date.".to_string();
-                }
-                if changed {
-                    FieldSaveResult::Changed
-                } else {
-                    FieldSaveResult::Unchanged
-                }
-            } else {
+            let Some(new_start) = parse_date_input(input, &date_format) else {
                 app.status_message = invalid_date_message;
-                FieldSaveResult::Invalid
+                return FieldSaveResult::Invalid;
+            };
+            let old_tasks = app.get_current_project().tasks.clone();
+            let task = &mut app.get_current_project_mut().tasks[index];
+            if task.start_date_constraint == Some(new_start) {
+                FieldSaveResult::Unchanged
+            } else {
+                task.start_date_constraint = Some(new_start);
+                if commit_task_constraint_edit(app, old_tasks) {
+                    FieldSaveResult::Changed
+                } else {
+                    FieldSaveResult::Invalid
+                }
             }
         }
         TaskField::Name => {
@@ -3280,6 +3255,15 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
             }
         }
         TaskField::Duration => {
+            if input.trim().is_empty() {
+                let old_tasks = app.get_current_project().tasks.clone();
+                let task = &mut app.get_current_project_mut().tasks[index];
+                if task.duration_constraint.is_none() {
+                    return FieldSaveResult::Unchanged;
+                }
+                task.duration_constraint = None;
+                return if commit_task_constraint_edit(app, old_tasks) { FieldSaveResult::Changed } else { FieldSaveResult::Invalid };
+            }
             let task_start = {
                 let project = app.get_current_project();
                 project.tasks[index].start_date.unwrap_or(project.project_start_date)
@@ -3288,12 +3272,21 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
                 app.status_message = "Invalid duration: enter a positive number within the supported date range, optionally followed by w/m/y.".to_string();
                 return FieldSaveResult::Invalid;
             };
+            let Some(duration) = Duration::try_days(duration) else {
+                app.status_message = "Invalid duration: enter a positive number within the supported date range, optionally followed by w/m/y.".to_string();
+                return FieldSaveResult::Invalid;
+            };
+            let old_tasks = app.get_current_project().tasks.clone();
             let task = &mut app.get_current_project_mut().tasks[index];
-            if task.duration == duration {
+            if task.duration_constraint == Some(duration) {
                 FieldSaveResult::Unchanged
             } else {
-                task.duration = duration;
-                FieldSaveResult::Changed
+                task.duration_constraint = Some(duration);
+                if commit_task_constraint_edit(app, old_tasks) {
+                    FieldSaveResult::Changed
+                } else {
+                    FieldSaveResult::Invalid
+                }
             }
         }
         TaskField::Progress => {
@@ -3333,78 +3326,74 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
     }
 }
 
-fn save_buffer_to_task(app: &mut App) {
+fn save_buffer_to_task(app: &mut App) -> FieldSaveResult {
     let focus_area = app.focus_area;
     let selected_task_field = app.selected_task_field;
     let input_buffer_owned = app.input_buffer.clone(); // Clone input_buffer
     let selected_table_index = app.table_state.selected(); // Get selected_index before mutable borrow
-    let date_format = app.config.date_format.clone();
-    let invalid_date_message = format!("Invalid date. Expected format {} or 'today'.", date_format);
 
     if app.todo_list_open && (app.editing_todo_name || app.editing_subtask) {
-        if let Some(idx) = app.todo_list_state.selected() {
-            if idx < app.all_projects.todo_list.len() {
-                if app.editing_todo_name {
+        let Some(idx) = app.todo_list_state.selected() else { return FieldSaveResult::Unchanged; };
+        if idx >= app.all_projects.todo_list.len() { return FieldSaveResult::Unchanged; }
+        let mut changed = false;
+        if app.editing_todo_name {
+            if input_buffer_owned.trim().is_empty() {
+                app.all_projects.todo_list.remove(idx);
+                if app.all_projects.todo_list.is_empty() {
+                    app.todo_list_state.select(None);
+                } else {
+                    app.todo_list_state.select(Some(idx.saturating_sub(1)));
+                }
+            } else {
+                app.all_projects.todo_list[idx].text = input_buffer_owned;
+            }
+            app.editing_todo_name = false;
+            changed = true;
+        } else if app.editing_subtask {
+            if let Some(sub_i) = app.todo_subtask_index {
+                if sub_i < app.all_projects.todo_list[idx].subtasks.len() {
                     if input_buffer_owned.trim().is_empty() {
-                        app.all_projects.todo_list.remove(idx);
-                        if app.all_projects.todo_list.is_empty() {
-                            app.todo_list_state.select(None);
+                        app.all_projects.todo_list[idx].subtasks.remove(sub_i);
+                        if app.all_projects.todo_list[idx].subtasks.is_empty() {
+                            app.todo_subtask_index = None;
                         } else {
-                            app.todo_list_state.select(Some(idx.saturating_sub(1)));
+                            app.todo_subtask_index = Some(sub_i.min(app.all_projects.todo_list[idx].subtasks.len() - 1));
                         }
                     } else {
-                        app.all_projects.todo_list[idx].text = input_buffer_owned;
+                        app.all_projects.todo_list[idx].subtasks[sub_i].text = input_buffer_owned;
                     }
-                    app.editing_todo_name = false;
-                } else if app.editing_subtask {
-                    if let Some(sub_i) = app.todo_subtask_index {
-                        if sub_i < app.all_projects.todo_list[idx].subtasks.len() {
-                            if input_buffer_owned.trim().is_empty() {
-                                app.all_projects.todo_list[idx].subtasks.remove(sub_i);
-                                if app.all_projects.todo_list[idx].subtasks.is_empty() {
-                                    app.todo_subtask_index = None;
-                                } else {
-                                    app.todo_subtask_index = Some(sub_i.min(app.all_projects.todo_list[idx].subtasks.len() - 1));
-                                }
-                            } else {
-                                app.all_projects.todo_list[idx].subtasks[sub_i].text = input_buffer_owned;
-                            }
-                        }
-                    }
-                    app.editing_subtask = false;
+                    changed = true;
                 }
-                app.is_dirty = true;
             }
+            app.editing_subtask = false;
         }
-        return;
+        if changed {
+            app.is_dirty = true;
+            return FieldSaveResult::Changed;
+        }
+        return FieldSaveResult::Unchanged;
     }
 
     match focus_area {
-        FocusArea::Project(field) => {
-            let current_project = app.get_current_project_mut();
-            match field {
-                ProjectField::Name => current_project.project_name = input_buffer_owned.clone(),
-                ProjectField::StartDate => {
-                    if let Some(date) = parse_date_input(&input_buffer_owned, &date_format) {
-                        current_project.project_start_date = date;
-                    } else {
-                        app.status_message = invalid_date_message.clone();
-                    }
-                }
-                ProjectField::EndDate => {
-                    if input_buffer_owned.is_empty() {
-                        current_project.project_end_date = None;
-                    } else if let Some(date) = parse_date_input(&input_buffer_owned, &date_format) {
-                        current_project.project_end_date = Some(date);
-                    } else {
-                        app.status_message = invalid_date_message.clone();
-                    }
+        FocusArea::Project(field) => match field {
+            ProjectField::Name => {
+                let project = app.get_current_project_mut();
+                if project.project_name == input_buffer_owned {
+                    FieldSaveResult::Unchanged
+                } else {
+                    project.project_name = input_buffer_owned;
+                    FieldSaveResult::Changed
                 }
             }
-        }
+            ProjectField::StartDate | ProjectField::EndDate => {
+                apply_project_date_input(app, field, &input_buffer_owned)
+            }
+        },
         FocusArea::Tasks => {
             if let Some(index) = selected_table_index {
-                let _ = apply_task_field_input(app, index, selected_task_field, &input_buffer_owned);
+                apply_task_field_input(app, index, selected_task_field, &input_buffer_owned)
+            } else {
+                FieldSaveResult::Unchanged
             }
         }
     }
@@ -3439,10 +3428,9 @@ fn calculate_column_widths(app: &App) -> [u16; 8] {
     let date_col_width = UnicodeWidthStr::width(date_sample.as_str()) as u16;
     let start_col_width = if vis.start_date { date_col_width + PADDING } else { 0 };
     let end_col_width = if vis.end_date { date_col_width + PADDING } else { 0 };
-    let parent_ids: HashSet<u32> = current_project.tasks.iter().filter_map(|t| t.parent_id).collect();
     let duration_text_width = current_project.tasks.iter().map(|t| {
-        let marker = if parent_ids.contains(&t.id) { "" } else { "*" };
-        1 + UnicodeWidthStr::width(format!("{}{}", t.duration, marker).as_str())
+        let marker = if t.duration_constraint.is_some() { "*" } else { "" };
+        1 + UnicodeWidthStr::width(format!("{}{}", t.duration(), marker).as_str())
     }).max().unwrap_or(0) as u16;
     let dur_col_width = if vis.duration {
         (UnicodeWidthStr::width("Dur").max(4) as u16).max(duration_text_width) + PADDING
@@ -3452,13 +3440,13 @@ fn calculate_column_widths(app: &App) -> [u16; 8] {
     let deps_col_width = if vis.dependencies {
         current_project.tasks.iter()
             .map(|t| {
-                if t.dependencies.is_empty() { 0 }
+                if t.depend_on_constraints.is_empty() { 0 }
                 else {
-                    t.dependencies.iter().map(|d| {
+                    t.depend_on_constraints.iter().map(|d| {
                         let display_id = display_ids.get(d).cloned().unwrap_or_else(|| "?".to_string());
                         UnicodeWidthStr::width(display_id.as_str())
                     }).sum::<usize>()
-                    + (t.dependencies.len() - 1) * 2
+                    + (t.depend_on_constraints.len() - 1) * 2
                 }
             })
             .max().unwrap_or(0).max(UnicodeWidthStr::width("Deps")) as u16 + PADDING
@@ -3718,21 +3706,16 @@ fn render_task_modal(frame: &mut Frame, app: &mut App) {
     };
     let display_ids = app.generate_task_display_ids();
     let outline_id = display_ids.get(&task.id).cloned().unwrap_or_else(|| "-".to_string());
-    let parent = task.parent_id
+    let parent = task.child_of_constraint
         .and_then(|id| display_ids.get(&id).cloned())
         .unwrap_or_else(|| "-".to_string());
-    let is_parent = task_is_parent(&app.get_current_project().tasks, task.id);
-    let start_label = if is_parent { "Start Date" } else { "Manual Start Date" };
-    let start_value = if is_parent {
-        task.start_date.map_or_else(|| "-".to_string(), |d| format_date_input(d, &date_format))
-    } else {
-        task.manual_start_date
-            .map_or_else(|| "(auto)".to_string(), |d| format_date_input(d, &date_format))
-    };
-    let end_date_text = format_date(task.end_date);
-    let end_date = if is_parent { format!("{} (derived from children)", end_date_text) } else { end_date_text };
-    let duration = if is_parent { format!("{} (derived from children)", task.duration) } else { task.duration.to_string() };
-    let dependencies = task.dependencies.iter()
+    let start_value = task.start_date_constraint
+        .map_or_else(|| "(auto)".to_string(), |d| format_date_input(d, &date_format));
+    let end_value = task.end_date_constraint
+        .map_or_else(|| "(auto)".to_string(), |d| format_date_input(d, &date_format));
+    let duration_value = task.duration_constraint
+        .map_or_else(|| "(auto)".to_string(), |d| d.num_days().to_string());
+    let dependencies = task.depend_on_constraints.iter()
         .map(|dep_id| display_ids.get(dep_id).cloned().unwrap_or_else(|| "?".to_string()))
         .collect::<Vec<_>>()
         .join(", ");
@@ -3741,11 +3724,11 @@ fn render_task_modal(frame: &mut Frame, app: &mut App) {
         (None, "Outline ID", outline_id),
         (Some(TaskField::Name), "Name", task.name.clone()),
         (Some(TaskField::AssignedTo), "Assigned To", task.assigned_to.clone()),
-        (Some(TaskField::StartDate), start_label, start_value),
+        (Some(TaskField::StartDate), "Start Date", start_value),
         (None, "Scheduled Start", format_date(task.start_date)),
-        (Some(TaskField::EndDate), "End Date", end_date),
+        (Some(TaskField::EndDate), "End Date", end_value),
         (None, "Scheduled End", format_date(task.end_date)),
-        (Some(TaskField::Duration), "Duration", duration),
+        (Some(TaskField::Duration), "Duration", duration_value),
         (Some(TaskField::Progress), "Progress", task.progress.to_string()),
         (Some(TaskField::Dependencies), "Dependencies", dependencies),
         (Some(TaskField::Link), "Link", task.link.clone().unwrap_or_default()),
@@ -3984,11 +3967,8 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
     frame.render_widget(header_table, header_area);
 
     let display_ids = app.generate_task_display_ids();
-    let parent_ids: HashSet<u32> = current_project.tasks.iter().filter_map(|t| t.parent_id).collect();
-
     let rows = current_project.tasks.iter().enumerate().map(|(i, task)| {
         let is_selected_row = app.table_state.selected() == Some(i);
-        let is_parent = parent_ids.contains(&task.id);
         
         let is_selected_in_todo = if app.todo_list_open {
             if let Some(todo_idx) = app.todo_list_state.selected() {
@@ -4064,7 +4044,7 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
             row_style = row_style.bg(palette.row_highlight_bg).add_modifier(Modifier::BOLD);
         }
 
-        let deps_str = task.dependencies.iter()
+        let deps_str = task.depend_on_constraints.iter()
             .map(|dep_id| display_ids.get(dep_id).cloned().unwrap_or_else(|| "?".to_string()))
             .collect::<Vec<_>>()
             .join(", ");
@@ -4076,14 +4056,23 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
 
         let start_text = task.start_date.map_or_else(|| "-".to_string(), |d| {
             let formatted = format_date_input(d, &date_format);
-            if task_start_is_manual(task, is_parent) { format!("{}*", formatted) } else { formatted }
+            if task.start_date_constraint.is_some() { format!("{}*", formatted) } else { formatted }
         });
-        let duration_text = if is_parent { task.duration.to_string() } else { format!("{}*", task.duration) };
+        let end_text = task.end_date.map_or_else(|| "-".to_string(), |d| {
+            let formatted = format_date_input(d, &date_format);
+            if task.end_date_constraint.is_some() { format!("{}*", formatted) } else { formatted }
+        });
+        let duration_text = if task.start_date.is_some() && task.end_date.is_some() {
+            let duration = task.duration();
+            if task.duration_constraint.is_some() { format!("{}*", duration) } else { duration.to_string() }
+        } else {
+            "-".to_string()
+        };
         let cells_data = vec![
             (TaskField::Name, name_display),
             (TaskField::AssignedTo, task.assigned_to.clone()),
             (TaskField::StartDate, start_text),
-            (TaskField::EndDate, task.end_date.map_or_else(|| "-".to_string(), |d| format_date_input(d, &date_format))),
+            (TaskField::EndDate, end_text),
             (TaskField::Duration, duration_text),
             (TaskField::Progress, task.progress.to_string()),
             (TaskField::Dependencies, deps_str),
@@ -4202,7 +4191,7 @@ fn render_gantt_chart(frame: &mut Frame, area: Rect, app: &mut App) {
     frame.render_widget(Paragraph::new(Line::from(weekday_spans)).scroll((0, 0)), header_layout[2]);
 
     let parent_ids: HashSet<u32> = current_project.tasks.iter()
-        .filter_map(|t| t.parent_id)
+        .filter_map(|t| t.child_of_constraint)
         .collect();
 
     let mut lines: Vec<Line> = vec![];
@@ -4247,7 +4236,7 @@ fn render_gantt_chart(frame: &mut Frame, area: Rect, app: &mut App) {
         let selected_empty_bg = palette.selected_empty_bg;
         let mut bar_spans = vec![];
         if let (Some(start), Some(end)) = (task.start_date, task.end_date) {
-            let progress_duration = (task.duration as f32 * (task.progress as f32 / 100.0)).round() as i64;
+            let progress_duration = (task.duration() as f32 * (task.progress as f32 / 100.0)).round() as i64;
             let progress_end = if progress_duration > 0 {
                 add_days(start, progress_duration - 1)
             } else {

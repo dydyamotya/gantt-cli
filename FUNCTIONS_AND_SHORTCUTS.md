@@ -90,28 +90,32 @@ returns to the same field when committed or cancelled.
 
 While editing a field:
 - **Name / Assigned To**: free text.
-- **Duration**: a number of days, or a number with a `w`/`m`/`y` suffix (weeks/months/years), e.g. `2w` → 14 days.
+- **Duration**: a number of days, or a number with a `w`/`m`/`y` suffix (weeks/months/years), e.g. `2w` → 14 days. This pins the task's duration constraint; empty clears the pin.
 - **Progress**: 0–100 (values above 100 are clamped).
-- **Dependencies**: comma-separated task IDs (the short outline IDs shown in the table, e.g. `1a`, `2`). Setting any dependency clears the task's manual start date (dates become dependency-driven). Invalid IDs are dropped with a status-bar warning.
-- **Start Date**: pressing `Enter` opens the Date Picker; `i`/`Tab` in the picker switches to the configured `date_format` (default `%m/%d/%Y`, i.e. `mm/dd/yyyy`) or the literal word `today` (case-insensitive). On a childless task it sets the manual start date (clearing any dependencies), and is only editable if the task has no incomplete dependencies — otherwise you get "Cannot edit Start Date: dependencies are not all finished." On a parent task it is not stored: picking a date shifts the whole subtree by the difference from the parent's current computed start (see below), and clearing it is rejected with "Parent task start is derived from children; pick a date to shift them."
-- **End Date**: the Date Picker, or its raw text mode with the configured `date_format` or `today` — this recomputes the task's *duration* to match, rather than being stored directly. Not editable on a parent task (its end date is derived from its children).
-- **Duration**: editable on childless tasks (manual/stored). Not editable on a parent task, whose duration is derived from the span of its children.
+- **Dependencies**: comma-separated task IDs (the short outline IDs shown in the table, e.g. `1a`, `2`). Dependency constraints are cumulative and do not clear a start-date pin; empty clears all dependencies. Invalid IDs are dropped with a status-bar warning.
+- **Start Date**: pressing `Enter` opens the Date Picker; `i`/`Tab` in the picker switches to the configured `date_format` (default `%m/%d/%Y`, i.e. `mm/dd/yyyy`) or the literal word `today` (case-insensitive). Sets an exact start-date constraint on any task (including parents); empty clears the pin.
+- **End Date**: the Date Picker, or its raw text mode with the configured `date_format` or `today`. Sets an exact end-date constraint on any task; empty clears the pin.
+- **Duration**: pins an exact inclusive calendar-day length on any task (including parents); empty clears the pin.
 - **Link** (Task Modal only): free-form URI text, trimmed of surrounding whitespace; empty or whitespace-only clears it. No URI scheme validation is performed, and the app does not open links.
 - **Comment** (Task Modal only): free-form multi-line text stored verbatim; empty or whitespace-only clears it. `Alt+Enter` or `Ctrl+J` inserts a newline, while plain `Enter` commits and `Esc` cancels.
 
-Task dates are otherwise computed automatically: a task with dependencies starts the
-day after its last dependency finishes; a parent task's start/end always expands to
-cover the earliest/latest of its children, and its duration follows that span. A
-parent task stores no manual start date; any stale value is cleared during scheduling.
-Editing a parent task's Start Date shifts the whole subtree by `picked date − current
-computed start`: every dependency-free leaf descendant moves by that delta (receiving
-a manual start if it had none), nested parents stay derived, and dependency-driven
-descendants follow their prerequisites. Parent dependencies are left intact, and an
-empty/cleared value is rejected.
+All page edits are atomic constraint edits validated by the `gantt-scheduling` solver.
+Start, end, and duration pins are exact and cumulative: a task may carry several at
+once, plus dependencies and a parent, and the solver checks the whole project. If an
+edit would make the constraints unsatisfiable or create a dependency/parent cycle, it
+is rejected with a `Constraint rejected: ...` message and the previous state is kept.
+Clearing a constraint is always accepted.
 
-In the task table, manually set values carry a `*` suffix: a manual Start Date on a
-childless task (and every childless task's stored Duration). Unmarked Start dates and
-parent Durations are calculated. End Date is always calculated from Start + Duration.
+Task dates are otherwise derived by the solver: `project_start_date` is a hard floor,
+tasks without pins are placed by the earliest-feasible (ASAP) projection, a task with
+dependencies starts at least the day after its last dependency finishes, and a parent's
+span is the earliest child start through the latest child end. Unpinned dates may shift
+when another constraint is added. Setting a parent pin constrains that span and moves
+flexible children; conflicting pins on children reject the edit.
+
+In the task table, pinned values carry a `*` suffix: a Start Date pin, End Date pin, or
+Duration pin. Unmarked Start/End/Duration values are solver-projected, and parent dates
+without pins are derived from their children.
 
 ### Task Modal
 
@@ -121,14 +125,13 @@ While open it captures all keyboard input: background navigation, global shortcu
 mode opens the Help Modal over the Task Modal; closing Help returns to the same field.
 It shows every
 field regardless of column visibility, in this order: Outline ID (read-only), Name,
-Assigned To, Manual Start Date, Scheduled Start (read-only), End Date, Scheduled End
+Assigned To, Start Date, Scheduled Start (read-only), End Date, Scheduled End
 (read-only), Duration, Progress, Dependencies, Link, Parent (read-only), and Comment.
-For a parent task, Start Date shows the current computed start and editing it shifts
-the whole subtree; End Date and Duration show `(derived from children)` and are not
-editable. Comment is always the last field and occupies all remaining modal space as a wrapped
-multi-line area; an empty Comment shows just its label. A blank Manual Start Date
-displays as `(auto)`. Long Link and Comment text is word-wrapped to the modal width,
-preserving explicit line breaks.
+All editable fields (including Start/End/Duration on parent tasks) follow the same
+constraint semantics as the task table. A blank Start/End/Duration pin displays as
+`(auto)`. Comment is always the last field and occupies all remaining modal space as a wrapped
+multi-line area; an empty Comment shows just its label. Long Link and Comment text is
+word-wrapped to the modal width, preserving explicit line breaks.
 
 | Key | Interaction |
 |---|---|

@@ -11,8 +11,12 @@ A named collection of tasks with its own timeline, optionally archived or delete
 _Avoid_: Board, workspace
 
 **Task**:
-A schedulable unit of work within a project, with a name, assigned person, duration, progress, and optionally a manual start date, a parent task, dependencies, a link, and a comment.
+A schedulable unit of work within a project, with a name, assigned person, progress, derived duration, optional scheduling constraints, and optionally a parent task, a link, and a comment.
 _Avoid_: Item, issue, ticket, event
+
+**Constraint**:
+A user-authored requirement on a task's dates or graph position: a pinned start date, end date, or duration, a dependency, or a parent link. All constraints in a project are cumulative and validated together.
+_Avoid_: Rule, condition
 
 **Link**:
 An optional external URI attached to a Task for reference, stored as free-form text and distinct from a Dependency. The app stores and displays it but does not open it.
@@ -23,7 +27,7 @@ An optional free-form, multi-line note attached to a Task. It is stored verbatim
 _Avoid_: Description, note, details
 
 **Parent Task**:
-A task whose dates and duration are derived from its child tasks rather than scheduled independently. A parent task has no manual start date of its own.
+A task whose start date and end date span its child tasks, from the earliest child start to the latest child end. It may still carry constraints that constrain that span.
 _Avoid_: Group, summary task, epic
 
 **Child Task**:
@@ -34,7 +38,7 @@ _Avoid_: Nested item
 A task sharing the same parent task as another task, including top-level tasks sharing no parent.
 
 **Dependency**:
-A prerequisite relationship where one task must finish before the dependent task starts. A task with dependencies cannot use a manual start date.
+A prerequisite relationship where one task must finish at least one day before the dependent task starts. It may coexist with pinned dates on the same task; all constraints are checked together.
 _Avoid_: Predecessor, blocker (unless naming the other endpoint explicitly), link
 
 **Outline ID**:
@@ -42,19 +46,25 @@ The short hierarchical label (for example `1a`) shown in the task table and used
 _Avoid_: Task ID, key
 
 **Duration**:
-The length of a task in days. For a parent task it is derived from the span of its children.
+The length of a task in inclusive calendar days: end date minus start date plus one day. A parent task's duration spans its children and may be pinned by a duration constraint.
 _Avoid_: Length, effort
 
-**Manual Start Date**:
-An explicit start date set on a task that is neither a parent task nor has dependencies. Setting dependencies replaces it with the computed schedule.
-_Avoid_: Fixed date, override date
+**Start Date Constraint**:
+An exact start date pinned on a task. It may coexist with other constraints; an edit that leaves the system infeasible is rejected.
+_Avoid_: Manual start date, fixed date, override date
+
+**End Date Constraint**:
+An exact end date pinned on a task. It is validated together with all other constraints.
+
+**Duration Constraint**:
+An exact length in calendar days pinned on a task. It must be a positive whole number of days.
 
 **Derived Field**:
-A task field calculated from the schedule or hierarchy rather than stored as manual input: a task's end date, a dependent task's start date, and a parent task's start date, end date, and duration.
+A task field calculated by the solver rather than stored as user-authored input: every task's start date and end date, and the duration derived from them.
 _Avoid_: Calculated field, computed field
 
 **Schedule**:
-The computed start and end dates of every task. A task without dependencies starts on its manual start date or the project start date; a dependent task starts the day after its latest dependency ends. Parent tasks span their children, and setting a parent task's start date shifts its whole subtree by the same offset.
+The solver-derived start and end dates of every task: the earliest feasible schedule at or after the project start date. Unpinned dates are a projection that may move when constraints change; edits that admit no solution are rejected.
 _Avoid_: Plan, calendar
 
 **Progress**:

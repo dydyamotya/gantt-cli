@@ -314,12 +314,21 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crossterm 0.29.0",
+ "gantt-scheduling",
  "ratatui",
  "serde",
  "serde_json",
  "toml_edit",
  "unicode-width 0.1.14",
  "ureq",
+]
+
+[[package]]
+name = "gantt-scheduling"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
 ]
 
 [[package]]

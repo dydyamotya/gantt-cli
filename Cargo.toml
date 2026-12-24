@@ -3,9 +3,14 @@ name = "gantt-cli"
 version = "0.1.0"
 edition = "2021"
 
+[workspace]
+members = ["crates/gantt-scheduling"]
+resolver = "2"
+
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
 crossterm = "0.29.0"
+gantt-scheduling = { path = "crates/gantt-scheduling" }
 ratatui = { version = "0.29.0", features = ["crossterm"] }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.143"
