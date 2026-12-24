@@ -19,7 +19,7 @@ use std::panic;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use toml_edit::{DocumentMut, Item, Table as TomlTable, Value};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 // --- DATA STRUCTURES ---
 
@@ -33,6 +33,10 @@ struct Task {
     dependencies: Vec<u32>,
     manual_start_date: Option<NaiveDate>,
     parent_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<String>,
+    #[serde(default)]
+    comment: String,
     #[serde(skip)]
     start_date: Option<NaiveDate>,
     #[serde(skip)]
@@ -310,9 +314,11 @@ enum TaskField {
     Duration,
     Progress,
     Dependencies,
+    Link,
+    Comment,
 }
 
-const TASK_FIELDS: [TaskField; 7] = [
+const TASK_FIELDS: [TaskField; 9] = [
     TaskField::Name,
     TaskField::AssignedTo,
     TaskField::StartDate,
@@ -320,6 +326,8 @@ const TASK_FIELDS: [TaskField; 7] = [
     TaskField::Duration,
     TaskField::Progress,
     TaskField::Dependencies,
+    TaskField::Link,
+    TaskField::Comment,
 ];
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -364,6 +372,9 @@ struct App {
     todo_modal_return_focus: Option<FocusArea>,
     task_modal_open: bool,
     task_modal_field: TaskField,
+    comment_scroll: u16,
+    comment_max_scroll: u16,
+    comment_viewport_height: u16,
     highlight_mode: HighlightMode,
     is_dirty: bool,
     quit_pending: bool,
@@ -628,6 +639,9 @@ impl App {
             todo_modal_return_focus: None,
             task_modal_open: false,
             task_modal_field: TaskField::Name,
+            comment_scroll: 0,
+            comment_max_scroll: 0,
+            comment_viewport_height: 0,
             highlight_mode: HighlightMode::Today,
             is_dirty: false,
             quit_pending: false,
@@ -687,8 +701,8 @@ impl App {
             tasks: vec![],
             archived: false,
         };
-        default_project.tasks.push(Task { id: 1, name: "Requirement Gathering".into(), assigned_to: "Alice".into(), duration: 5, progress: 100, dependencies: vec![], manual_start_date: None, parent_id: None, start_date: None, end_date: None });
-        default_project.tasks.push(Task { id: 2, name: "UI/UX Design".into(), assigned_to: "Bob".into(), duration: 7, progress: 50, dependencies: vec![1], manual_start_date: None, parent_id: None, start_date: None, end_date: None });
+        default_project.tasks.push(Task { id: 1, name: "Requirement Gathering".into(), assigned_to: "Alice".into(), duration: 5, progress: 100, dependencies: vec![], manual_start_date: None, parent_id: None, link: None, comment: String::new(), start_date: None, end_date: None });
+        default_project.tasks.push(Task { id: 2, name: "UI/UX Design".into(), assigned_to: "Bob".into(), duration: 7, progress: 50, dependencies: vec![1], manual_start_date: None, parent_id: None, link: None, comment: String::new(), start_date: None, end_date: None });
         
         self.all_projects.projects.push(default_project);
         self.current_project_index = self.all_projects.projects.len() - 1;
@@ -1191,6 +1205,9 @@ impl App {
         self.task_modal_open = true;
         self.input_mode = InputMode::Normal;
         self.input_buffer.clear();
+        self.comment_scroll = 0;
+        self.comment_max_scroll = 0;
+        self.comment_viewport_height = 0;
     }
 
     fn close_task_modal(&mut self) {
@@ -1202,6 +1219,9 @@ impl App {
         }
         self.input_mode = InputMode::Normal;
         self.input_buffer.clear();
+        self.comment_scroll = 0;
+        self.comment_max_scroll = 0;
+        self.comment_viewport_height = 0;
     }
 
     fn add_selected_task_to_todo(&mut self) {
@@ -1465,6 +1485,8 @@ impl App {
             manual_start_date: None,
 
             parent_id: None, // Top-level
+            link: None,
+            comment: String::new(),
             start_date: None,
             end_date: None,
         };
@@ -1508,6 +1530,8 @@ impl App {
             manual_start_date: parent_start_date,
 
             parent_id: parent_id_for_new_task,
+            link: None,
+            comment: String::new(),
             start_date: None,
             end_date: None,
         };
@@ -2022,6 +2046,8 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                     manual_start_date: parent_start_date, 
         
                     parent_id: Some(parent_id),
+                    link: None,
+                    comment: String::new(),
                     start_date: None,
                     end_date: None
                 });
@@ -2276,6 +2302,18 @@ fn handle_task_modal_normal(app: &mut App, key: KeyEvent) {
         KeyCode::Esc | KeyCode::Char('q') => app.close_task_modal(),
         KeyCode::Char('j') | KeyCode::Down => move_task_modal_field(app, 1),
         KeyCode::Char('k') | KeyCode::Up => move_task_modal_field(app, -1),
+        KeyCode::PageDown => {
+            if app.task_modal_field == TaskField::Comment {
+                let step = app.comment_viewport_height.max(1);
+                app.comment_scroll = app.comment_scroll.saturating_add(step).min(app.comment_max_scroll);
+            }
+        }
+        KeyCode::PageUp => {
+            if app.task_modal_field == TaskField::Comment {
+                let step = app.comment_viewport_height.max(1);
+                app.comment_scroll = app.comment_scroll.saturating_sub(step);
+            }
+        }
         KeyCode::Enter => {
             if let Some(index) = app.table_state.selected() {
                 if app.get_current_project().tasks.get(index).is_none() {
@@ -2303,7 +2341,17 @@ fn handle_task_modal_editing(app: &mut App, key: KeyEvent) {
                 .map_or(0, |i| i + 1);
             buffer.truncate(last_word_start);
         }
-        KeyCode::Enter => {
+        KeyCode::Enter if key.modifiers == KeyModifiers::ALT => {
+            if app.task_modal_field == TaskField::Comment {
+                app.input_buffer.push('\n');
+            }
+        }
+        KeyCode::Char('j') if key.modifiers == KeyModifiers::CONTROL => {
+            if app.task_modal_field == TaskField::Comment {
+                app.input_buffer.push('\n');
+            }
+        }
+        KeyCode::Enter if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT => {
             let Some(index) = app.table_state.selected() else {
                 app.input_mode = InputMode::Normal;
                 app.input_buffer.clear();
@@ -2504,6 +2552,7 @@ fn task_field_visible(app: &App, field: TaskField) -> bool {
         TaskField::Duration => vis.duration,
         TaskField::Progress => vis.progress,
         TaskField::Dependencies => vis.dependencies,
+        TaskField::Link | TaskField::Comment => false,
     }
 }
 
@@ -2562,6 +2611,8 @@ fn task_field_edit_text(app: &App, task_index: usize, field: TaskField) -> Strin
         }
         TaskField::EndDate => task.end_date.map_or("".to_string(), |d| format_date_input(d, date_format)),
         TaskField::StartDate => task.manual_start_date.map_or("".to_string(), |d| format_date_input(d, date_format)),
+        TaskField::Link => task.link.clone().unwrap_or_default(),
+        TaskField::Comment => task.comment.clone(),
     }
 }
 
@@ -2757,6 +2808,27 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
                 TaskFieldSaveResult::Unchanged
             } else {
                 task.progress = progress;
+                TaskFieldSaveResult::Changed
+            }
+        }
+        TaskField::Link => {
+            let trimmed = input.trim();
+            let new_link = if trimmed.is_empty() { None } else { Some(trimmed.to_string()) };
+            let task = &mut app.get_current_project_mut().tasks[index];
+            if task.link == new_link {
+                TaskFieldSaveResult::Unchanged
+            } else {
+                task.link = new_link;
+                TaskFieldSaveResult::Changed
+            }
+        }
+        TaskField::Comment => {
+            let new_comment = if input.trim().is_empty() { String::new() } else { input.to_string() };
+            let task = &mut app.get_current_project_mut().tasks[index];
+            if task.comment == new_comment {
+                TaskFieldSaveResult::Unchanged
+            } else {
+                task.comment = new_comment;
                 TaskFieldSaveResult::Changed
             }
         }
@@ -2975,6 +3047,7 @@ fn ui(frame: &mut Frame, app: &mut App) {
                         TaskField::Duration => 5,
                         TaskField::Progress => 6,
                         TaskField::Dependencies => 7,
+                        TaskField::Link | TaskField::Comment => 1,
                     };
                     let selected_col_rect = col_layout[selected_col_index];
 
@@ -3022,28 +3095,116 @@ fn ui(frame: &mut Frame, app: &mut App) {
     }
 }
 
-fn render_task_modal(frame: &mut Frame, app: &App) {
-    let area = centered_rect(60, 75, frame.area());
+const TASK_MODAL_LABEL_WIDTH: usize = 21; // "  " + 18-char label column + " "
+
+fn char_display_width(c: char) -> usize {
+    if c == '\t' { 4 } else { UnicodeWidthChar::width(c).unwrap_or(0) }
+}
+
+fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut wrapped = Vec::new();
+    for paragraph in text.split('\n') {
+        if paragraph.is_empty() {
+            wrapped.push(String::new());
+            continue;
+        }
+        let mut tokens: Vec<(String, bool)> = Vec::new();
+        let mut current = String::new();
+        let mut current_is_ws: Option<bool> = None;
+        for ch in paragraph.chars() {
+            let is_ws = ch.is_whitespace();
+            if current_is_ws == Some(is_ws) {
+                current.push(ch);
+            } else {
+                if !current.is_empty() {
+                    tokens.push((current, current_is_ws.unwrap()));
+                }
+                current = ch.to_string();
+                current_is_ws = Some(is_ws);
+            }
+        }
+        if !current.is_empty() {
+            tokens.push((current, current_is_ws.unwrap()));
+        }
+
+        let mut lines: Vec<String> = Vec::new();
+        let mut line = String::new();
+        let mut line_width = 0usize;
+        let push_line = |lines: &mut Vec<String>, line: &mut String, line_width: &mut usize| {
+            lines.push(line.trim_end().to_string());
+            line.clear();
+            *line_width = 0;
+        };
+
+        for (token, is_ws) in tokens {
+            let token_width: usize = token.chars().map(char_display_width).sum();
+            if is_ws {
+                if line_width + token_width <= width {
+                    line.push_str(&token);
+                    line_width += token_width;
+                } else if !line.is_empty() {
+                    push_line(&mut lines, &mut line, &mut line_width);
+                }
+                continue;
+            }
+            if line_width + token_width <= width {
+                line.push_str(&token);
+                line_width += token_width;
+                continue;
+            }
+            if !line.is_empty() {
+                push_line(&mut lines, &mut line, &mut line_width);
+            }
+            if token_width <= width {
+                line.push_str(&token);
+                line_width = token_width;
+                continue;
+            }
+            for ch in token.chars() {
+                let cw = char_display_width(ch);
+                if line_width + cw > width && !line.is_empty() {
+                    push_line(&mut lines, &mut line, &mut line_width);
+                }
+                line.push(ch);
+                line_width += cw;
+            }
+        }
+        if !line.is_empty() || lines.is_empty() {
+            lines.push(line.trim_end().to_string());
+        }
+        wrapped.extend(lines);
+    }
+    if wrapped.is_empty() {
+        wrapped.push(String::new());
+    }
+    wrapped
+}
+
+fn render_task_modal(frame: &mut Frame, app: &mut App) {
+    let area = centered_rect(60, 85, frame.area());
     frame.render_widget(Clear, area);
     let palette = Palette::for_theme(app.config.theme);
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title("Task Modal (j/k: Field, Enter: Edit, Esc/q: Close)")
+        .title("Task Modal (j/k: Field, Enter: Edit, Alt+Enter/Ctrl+J: Newline, Esc/q: Close)")
         .border_style(Style::default().fg(palette.warm_accent));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
 
     let Some(index) = app.table_state.selected() else {
-        frame.render_widget(Paragraph::new("No task selected.").block(block), area);
+        frame.render_widget(Paragraph::new("No task selected."), inner);
         return;
     };
-    let Some(task) = app.get_current_project().tasks.get(index) else {
-        frame.render_widget(Paragraph::new("No task selected.").block(block), area);
+    let Some(task) = app.get_current_project().tasks.get(index).cloned() else {
+        frame.render_widget(Paragraph::new("No task selected."), inner);
         return;
     };
 
-    let date_format = app.config.date_format.as_str();
+    let date_format = app.config.date_format.clone();
     let format_date = |date: Option<NaiveDate>| {
-        date.map_or_else(|| "-".to_string(), |d| format_date_input(d, date_format))
+        date.map_or_else(|| "-".to_string(), |d| format_date_input(d, &date_format))
     };
     let display_ids = app.generate_task_display_ids();
     let outline_id = display_ids.get(&task.id).cloned().unwrap_or_else(|| "-".to_string());
@@ -3051,7 +3212,7 @@ fn render_task_modal(frame: &mut Frame, app: &App) {
         .and_then(|id| display_ids.get(&id).cloned())
         .unwrap_or_else(|| "-".to_string());
     let manual_start = task.manual_start_date
-        .map_or_else(|| "(auto)".to_string(), |d| format_date_input(d, date_format));
+        .map_or_else(|| "(auto)".to_string(), |d| format_date_input(d, &date_format));
     let dependencies = task.dependencies.iter()
         .map(|dep_id| display_ids.get(dep_id).cloned().unwrap_or_else(|| "?".to_string()))
         .collect::<Vec<_>>()
@@ -3068,10 +3229,13 @@ fn render_task_modal(frame: &mut Frame, app: &App) {
         (Some(TaskField::Duration), "Duration", task.duration.to_string()),
         (Some(TaskField::Progress), "Progress", task.progress.to_string()),
         (Some(TaskField::Dependencies), "Dependencies", dependencies),
+        (Some(TaskField::Link), "Link", task.link.clone().unwrap_or_default()),
         (None, "Parent", parent),
     ];
 
-    let lines: Vec<Line> = rows.into_iter().map(|(field, label, value)| {
+    let value_width = (inner.width as usize).saturating_sub(TASK_MODAL_LABEL_WIDTH).max(1);
+    let mut fixed_lines: Vec<Line> = Vec::new();
+    for (field, label, value) in rows {
         let is_selected = field == Some(app.task_modal_field);
         let is_editing = is_selected && app.input_mode == InputMode::Editing;
         let displayed_value = if is_editing {
@@ -3079,7 +3243,11 @@ fn render_task_modal(frame: &mut Frame, app: &App) {
         } else {
             value
         };
-        let text = format!("  {:<18} {}", label, displayed_value);
+        let chunks = if field == Some(TaskField::Link) {
+            wrap_text(&displayed_value, value_width)
+        } else {
+            vec![displayed_value]
+        };
         let style = if is_selected {
             if is_editing {
                 Style::default().fg(palette.edit_cell_fg).bg(palette.edit_cell_bg)
@@ -3089,10 +3257,64 @@ fn render_task_modal(frame: &mut Frame, app: &App) {
         } else {
             Style::default().fg(palette.primary_fg)
         };
-        Line::from(Span::styled(text, style))
+        for (line_index, chunk) in chunks.into_iter().enumerate() {
+            let text = if line_index == 0 {
+                format!("  {:<18} {}", label, chunk)
+            } else {
+                format!("{}{}", " ".repeat(TASK_MODAL_LABEL_WIDTH), chunk)
+            };
+            fixed_lines.push(Line::from(Span::styled(text, style)));
+        }
+    }
+
+    let fixed_height = fixed_lines.len().min(inner.height as usize) as u16;
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(fixed_height), Constraint::Min(0)])
+        .split(inner);
+    frame.render_widget(Paragraph::new(fixed_lines), sections[0]);
+    let comment_area = sections[1];
+
+    let comment_selected = app.task_modal_field == TaskField::Comment;
+    let comment_editing = comment_selected && app.input_mode == InputMode::Editing;
+    let comment_text = if comment_editing {
+        format!("{}_", app.input_buffer)
+    } else {
+        task.comment.clone()
+    };
+    let comment_value_width = (comment_area.width as usize).saturating_sub(TASK_MODAL_LABEL_WIDTH).max(1);
+    let comment_chunks = wrap_text(&comment_text, comment_value_width);
+    let comment_style = if comment_selected {
+        if comment_editing {
+            Style::default().fg(palette.edit_cell_fg).bg(palette.edit_cell_bg)
+        } else {
+            Style::default().fg(palette.on_focus_fg).bg(palette.focus_bg)
+        }
+    } else {
+        Style::default().fg(palette.primary_fg)
+    };
+    let comment_lines: Vec<Line> = comment_chunks.into_iter().enumerate().map(|(line_index, chunk)| {
+        let text = if line_index == 0 {
+            format!("  {:<18} {}", "Comment", chunk)
+        } else {
+            format!("{}{}", " ".repeat(TASK_MODAL_LABEL_WIDTH), chunk)
+        };
+        Line::from(Span::styled(text, comment_style))
     }).collect();
 
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    let viewport_height = comment_area.height as usize;
+    let line_count = comment_lines.len();
+    let max_scroll = line_count.saturating_sub(viewport_height) as u16;
+    app.comment_viewport_height = comment_area.height;
+    app.comment_max_scroll = max_scroll;
+    if comment_editing {
+        app.comment_scroll = max_scroll;
+    } else {
+        app.comment_scroll = app.comment_scroll.min(max_scroll);
+    }
+    let scroll = app.comment_scroll as usize;
+    let visible_lines: Vec<Line> = comment_lines.into_iter().skip(scroll).take(viewport_height).collect();
+    frame.render_widget(Paragraph::new(visible_lines), comment_area);
 }
 
 fn render_todo_list(frame: &mut Frame, app: &mut App) {
@@ -3667,6 +3889,8 @@ fn help_content(palette: Palette) -> Vec<Line<'static>> {
         Line::from(Span::styled("TASK MODAL", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
         Line::from("  j/k, Up/Down     Move between editable fields"),
         Line::from("  Enter            Edit / commit selected field"),
+        Line::from("  Alt+Enter/Ctrl+J Insert newline (Comment field only)"),
+        Line::from("  PgUp/PgDn        Scroll Comment when selected"),
         Line::from("  Esc              Cancel edit, or close modal"),
         Line::from("  q                Close modal (does not quit app)"),
         Line::from(""),

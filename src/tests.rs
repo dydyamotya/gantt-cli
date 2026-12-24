@@ -8,7 +8,7 @@ fn task(id: u32, parent_id: Option<u32>, dependencies: &[u32], duration: i64) ->
     Task {
         id, name: format!("Task{id}"), assigned_to: "Tester".into(), duration,
         progress: 0, dependencies: dependencies.to_vec(), manual_start_date: None,
-        parent_id, start_date: None, end_date: None,
+        parent_id, link: None, comment: String::new(), start_date: None, end_date: None,
     }
 }
 
@@ -495,7 +495,7 @@ fn task_modal_navigation_clamps_through_editable_fields_only() {
         assert_eq!(app.task_modal_field, *expected);
     }
     key(&mut app, KeyCode::Char('j'));
-    assert_eq!(app.task_modal_field, TaskField::Dependencies);
+    assert_eq!(app.task_modal_field, TaskField::Comment);
     for expected in TASK_FIELDS[..TASK_FIELDS.len() - 1].iter().rev() {
         key(&mut app, KeyCode::Char('k'));
         assert_eq!(app.task_modal_field, *expected);
@@ -681,7 +681,8 @@ fn task_modal_renders_all_fields_when_columns_hidden_and_keeps_input_inside_moda
     let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
     for label in [
         "Outline ID", "Name", "Assigned To", "Manual Start Date", "Scheduled Start",
-        "End Date", "Scheduled End", "Duration", "Progress", "Dependencies", "Parent",
+        "End Date", "Scheduled End", "Duration", "Progress", "Dependencies", "Link",
+        "Parent", "Comment",
     ] {
         assert!(rendered.contains(label), "missing modal label: {label}");
     }
@@ -1122,4 +1123,151 @@ fn help_modal_keeps_hints_visible_and_scrollbar_reaches_bottom() {
         buffer.cell(ratatui::layout::Position::new(scrollbar_x, bottom_track_y)).unwrap().symbol(),
         "█"
     );
+}
+
+#[test]
+fn task_link_and_comment_defaults_and_serialization() {
+    let json = r#"{"projects":[{"project_name":"P","project_start_date":"2026-10-17","project_end_date":null,"day_offset":0,"tasks":[{"id":1,"name":"T","assigned_to":"A","duration":1,"progress":0,"dependencies":[],"manual_start_date":null,"parent_id":null}],"archived":false}],"active_project_index":0,"todo_list":[]}"#;
+    let data: AllProjectsData = serde_json::from_str(json).unwrap();
+    let loaded = &data.projects[0].tasks[0];
+    assert_eq!(loaded.link, None);
+    assert_eq!(loaded.comment, "");
+
+    let mut t = task(1, None, &[], 1);
+    let value = serde_json::to_value(&t).unwrap();
+    assert!(value.get("link").is_none());
+    assert_eq!(value.get("comment").unwrap().as_str(), Some(""));
+    t.link = Some("https://example.com".into());
+    t.comment = "line1\nline2".into();
+    let round_trip: Task = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+    assert_eq!(round_trip.link.as_deref(), Some("https://example.com"));
+    assert_eq!(round_trip.comment, "line1\nline2");
+}
+
+#[test]
+fn link_and_comment_are_modal_only_fields() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    assert!(!task_field_visible(&app, TaskField::Link));
+    assert!(!task_field_visible(&app, TaskField::Comment));
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Dependencies;
+    select_next_field(&mut app);
+    assert_eq!(app.selected_task_field, TaskField::Name);
+    select_previous_field(&mut app);
+    assert_eq!(app.selected_task_field, TaskField::Dependencies);
+}
+
+#[test]
+fn task_modal_edits_link_trims_and_clears() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Link;
+    key(&mut app, KeyCode::Char('o'));
+    assert_eq!(app.task_modal_field, TaskField::Link);
+
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    assert_eq!(app.input_buffer, "");
+    app.input_buffer = "  https://example.com/a  ".into();
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert_eq!(app.get_current_project().tasks[0].link.as_deref(), Some("https://example.com/a"));
+    assert!(app.is_dirty);
+    assert_eq!(app.history.len(), 1);
+
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_buffer, "https://example.com/a");
+    app.input_buffer = "   ".into();
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.get_current_project().tasks[0].link, None);
+    assert_eq!(app.history.len(), 2);
+}
+
+#[test]
+fn task_modal_edits_multiline_comment_and_newlines_only_in_comment() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Comment;
+    key(&mut app, KeyCode::Char('o'));
+    assert_eq!(app.task_modal_field, TaskField::Comment);
+
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    for c in "First".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    dispatch_event(&mut app, Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)));
+    dispatch_event(&mut app, Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL)));
+    for c in "  second  ".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    assert_eq!(app.input_buffer, "First\n\n  second  ");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.get_current_project().tasks[0].comment, "First\n\n  second  ");
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert_eq!(app.history.len(), 1);
+    assert!(app.is_dirty);
+
+    key(&mut app, KeyCode::Enter);
+    app.input_buffer = " \n \n".into();
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.get_current_project().tasks[0].comment, "");
+    assert_eq!(app.history.len(), 2);
+
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.task_modal_open);
+    app.selected_task_field = TaskField::Name;
+    key(&mut app, KeyCode::Char('o'));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_buffer, "Task1");
+    dispatch_event(&mut app, Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)));
+    dispatch_event(&mut app, Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL)));
+    assert_eq!(app.input_buffer, "Task1");
+    assert_eq!(app.input_mode, InputMode::Editing);
+    key(&mut app, KeyCode::Esc);
+}
+
+#[test]
+fn wrap_text_preserves_newlines_and_hard_breaks_long_tokens() {
+    assert_eq!(wrap_text("hello world", 7), vec!["hello", "world"]);
+    assert_eq!(wrap_text("one two three", 7), vec!["one two", "three"]);
+    assert_eq!(wrap_text("a\n\nb", 10), vec!["a", "", "b"]);
+    assert_eq!(wrap_text("abcdefgh", 3), vec!["abc", "def", "gh"]);
+    assert_eq!(wrap_text("", 5), vec![""]);
+}
+
+#[test]
+fn task_modal_comment_scrolls_and_follows_end_while_editing() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.get_current_project_mut().tasks[0].comment = (1..=30)
+        .map(|i| format!("line {i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Comment;
+    key(&mut app, KeyCode::Char('o'));
+
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    assert!(app.comment_max_scroll > 0);
+    assert_eq!(app.comment_scroll, 0);
+    let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("line 01"));
+    assert!(!rendered.contains("line 30"));
+
+    key(&mut app, KeyCode::PageDown);
+    assert!(app.comment_scroll > 0);
+    key(&mut app, KeyCode::PageUp);
+    assert_eq!(app.comment_scroll, 0);
+
+    key(&mut app, KeyCode::Enter);
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    assert_eq!(app.comment_scroll, app.comment_max_scroll);
+    let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("line 30"));
+    assert!(!rendered.contains("line 01"));
 }

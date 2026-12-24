@@ -11,8 +11,16 @@ A named collection of tasks with its own timeline, optionally archived or delete
 _Avoid_: Board, workspace
 
 **Task**:
-A schedulable unit of work within a project, with a name, assigned person, duration, progress, and optionally a manual start date, a parent task, and dependencies.
+A schedulable unit of work within a project, with a name, assigned person, duration, progress, and optionally a manual start date, a parent task, dependencies, a link, and a comment.
 _Avoid_: Item, issue, ticket, event
+
+**Link**:
+An optional external URI attached to a Task for reference, stored as free-form text and distinct from a Dependency. The app stores and displays it but does not open it.
+_Avoid_: Dependency, attachment, URL field
+
+**Comment**:
+An optional free-form, multi-line note attached to a Task. It is stored verbatim, shown only in the Task Modal, and not in the task table.
+_Avoid_: Description, note, details
 
 **Parent Task**:
 A task whose dates and duration are derived from its child tasks rather than scheduled independently.
@@ -26,8 +34,8 @@ _Avoid_: Nested item
 A task sharing the same parent task as another task, including top-level tasks sharing no parent.
 
 **Dependency**:
-A directed link from a task to another task that must finish before the dependent task starts. A task with dependencies cannot use a manual start date.
-_Avoid_: Predecessor, blocker (unless naming the other endpoint explicitly)
+A prerequisite relationship where one task must finish before the dependent task starts. A task with dependencies cannot use a manual start date.
+_Avoid_: Predecessor, blocker (unless naming the other endpoint explicitly), link
 
 **Outline ID**:
 The short hierarchical label (for example `1a`) shown in the task table and used when entering dependencies. It is a display reference, not a task's stored identity.
@@ -50,7 +58,7 @@ The completed percentage of a task, from 0 to 100. A task at 100 is complete.
 _Avoid_: Completion, status
 
 **Task Modal**:
-The modal view of a single Task's fields for editing that Task in one place. It takes exclusive input while open and closing it returns to the previously selected Task and field in the task table.
+The modal view of a single Task's fields for editing that Task in one place, ending with a multi-line Comment area that fills the remaining space. It takes exclusive input while open and closing it returns to the previously selected Task and field in the task table.
 _Avoid_: Task panel, task popup, details view
 
 ### Todos

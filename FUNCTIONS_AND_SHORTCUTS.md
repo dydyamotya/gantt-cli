@@ -62,6 +62,8 @@ While editing a field:
 - **Dependencies**: comma-separated task IDs (the short outline IDs shown in the table, e.g. `1a`, `2`). Setting any dependency clears the task's manual start date (dates become dependency-driven). Invalid IDs are dropped with a status-bar warning.
 - **Start Date**: the configured `date_format` (default `%m/%d/%Y`, i.e. `mm/dd/yyyy`) or the literal word `today` (case-insensitive). Only editable if the task has no incomplete dependencies — otherwise you get "Cannot edit Start Date: dependencies are not all finished." Setting a manual start date clears any dependencies.
 - **End Date**: the configured `date_format` or `today` — this recomputes the task's *duration* to match, rather than being stored directly.
+- **Link** (Task Modal only): free-form URI text, trimmed of surrounding whitespace; empty or whitespace-only clears it. No URI scheme validation is performed, and the app does not open links.
+- **Comment** (Task Modal only): free-form multi-line text stored verbatim; empty or whitespace-only clears it. `Alt+Enter` or `Ctrl+J` inserts a newline, while plain `Enter` commits and `Esc` cancels.
 
 Task dates are otherwise computed automatically: a task with dependencies starts the
 day after its last dependency finishes; a parent task's start/end always expands to
@@ -74,24 +76,32 @@ While open it captures all keyboard input: background navigation, global shortcu
 (`Ctrl+s`, undo/redo, `?`, `\`, `Tab`, etc.), and `+` are suppressed. It shows every
 field regardless of column visibility, in this order: Outline ID (read-only), Name,
 Assigned To, Manual Start Date, Scheduled Start (read-only), End Date, Scheduled End
-(read-only), Duration, Progress, Dependencies, and Parent (read-only). A blank Manual
-Start Date displays as `(auto)`.
+(read-only), Duration, Progress, Dependencies, Link, Parent (read-only), and Comment.
+Comment is always the last field and occupies all remaining modal space as a wrapped
+multi-line area; an empty Comment shows just its label. A blank Manual Start Date
+displays as `(auto)`. Long Link and Comment text is word-wrapped to the modal width,
+preserving explicit line breaks.
 
 | Key | Interaction |
 |---|---|
 | `o` | Open the Task Modal when the task table is focused and a task is selected |
 | `j`/`k`, `↓`/`↑` | Move between editable fields (stops at the first/last; read-only rows are skipped) |
 | `Enter` | Edit the selected field, then `Enter` again to commit |
+| `Alt+Enter` / `Ctrl+J` | Insert a newline while editing Comment (ignored in other fields) |
+| `PgUp` / `PgDn` | Scroll the Comment area when Comment is selected in normal mode |
 | `Esc` | Cancel the current field edit; otherwise close the modal |
 | `q` | Close the modal (does not quit the app) |
 | `Ctrl+w` | Delete the previous word while editing |
 
-Editing uses the same field semantics and validation messages as the task table.
-Invalid input keeps the field in editing mode so it can be corrected; an unchanged
-commit does nothing. Each changed field commits immediately, recalculates the
-schedule, marks the app dirty, and gets its own undo snapshot. Closing the modal
-returns to the task table with the same task selected and syncs the modal's selected
-field back to the table when that column is visible.
+Editing uses the same field semantics and validation messages as the task table, with
+end-of-buffer editing (typing appends; `Backspace` deletes the previous character,
+including a newline in Comment; no cursor movement). While editing Comment, the
+Comment viewport auto-follows the end of the text. Invalid input keeps the field in
+editing mode so it can be corrected; an unchanged commit does nothing. Each changed
+field commits immediately, recalculates the schedule, marks the app dirty, and gets its
+own undo snapshot. Closing the modal returns to the task table with the same task
+selected and syncs the modal's selected field back to the table when that column is
+visible (Link and Comment have no table column, so closing from either selects Name).
 
 ## 4. Gantt / Timeline View
 
