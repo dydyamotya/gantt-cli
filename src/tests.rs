@@ -40,6 +40,10 @@ fn ctrl(app: &mut App, c: char) {
     dispatch_event(app, Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)));
 }
 
+fn error_message(app: &App) -> &str {
+    app.error_modal.as_ref().map(|modal| modal.message.as_str()).unwrap_or("")
+}
+
 struct TestData(PathBuf);
 
 impl TestData {
@@ -280,7 +284,7 @@ fn valid_dependency_chain_has_no_fixed_iteration_limit() {
 fn dependency_cycle_is_reported_without_hanging() {
     let app = app(vec![task(1, None, &[2], 1), task(2, None, &[1], 1)]);
     assert!(app.get_current_project().tasks.iter().all(|t| t.start_date.is_none()));
-    assert!(app.status_message.contains("could not be scheduled"));
+    assert!(error_message(&app).contains("could not be scheduled"));
 }
 
 #[test]
@@ -597,7 +601,13 @@ fn task_modal_invalid_and_unchanged_edits_stay_and_skip_history() {
     assert_eq!(app.get_current_project().tasks[0].duration(), 3);
     assert_eq!(app.history.len(), 0);
     assert!(!app.is_dirty);
-    assert!(app.status_message.contains("Invalid duration"));
+    assert!(error_message(&app).contains("Invalid duration"));
+    assert_eq!(app.input_buffer, "bad");
+    key(&mut app, KeyCode::Esc);
+    assert!(app.error_modal.is_none());
+    assert!(app.task_modal_open);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    assert_eq!(app.input_buffer, "bad");
 
     app.input_buffer = "4".into();
     key(&mut app, KeyCode::Enter);
@@ -770,7 +780,7 @@ fn custom_date_format_applies_to_editing_display_and_errors() {
     assert_eq!(app.input_buffer, "2027-12-31");
     app.input_buffer = "12/31/2027".into();
     save_buffer_to_task(&mut app);
-    assert!(app.status_message.contains("%Y-%m-%d"));
+    assert!(error_message(&app).contains("%Y-%m-%d"));
 
     app.get_current_project_mut().project_start_date = NaiveDate::from_ymd_opt(2027, 12, 31).unwrap();
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
@@ -822,7 +832,8 @@ fn automatic_saves_never_overwrite_external_changes() {
         assert_eq!(fs::read(file.path()).unwrap(), external);
         assert_eq!(app.current_project_index, 0);
         assert_eq!(app.all_projects.projects.len(), 2);
-        assert!(app.status_message.contains("externally"));
+        assert!(error_message(&app).contains("externally"));
+        assert!(app.status_message.starts_with("Projects loaded successfully"));
     }
 }
 
@@ -1007,6 +1018,12 @@ fn both_themes_render_all_surfaces() {
         app.input_mode = InputMode::Editing;
         app.input_buffer = "Edit".into();
         terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+        app.task_modal_open = false;
+        app.input_mode = InputMode::Normal;
+        app.show_error("Theme failure.");
+        terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+        let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+        assert!(rendered.contains("Theme failure."));
     }
 }
 
@@ -1655,12 +1672,21 @@ fn parent_start_constraint_moves_flexible_children_and_rejects_conflicts() {
     app.input_buffer = "10/29/2026".into();
     key(&mut app, KeyCode::Enter);
     assert!(app.date_picker.is_some());
-    assert!(app.status_message.contains("Constraint rejected"));
+    assert!(error_message(&app).contains("Constraint rejected"));
     let parent = &app.get_current_project().tasks[0];
     assert_eq!(parent.start_date_constraint, None);
     assert_eq!(parent.start_date, Some(oct17));
     assert_eq!(app.history.len(), 0);
+    assert_eq!(app.input_mode, InputMode::Editing);
     key(&mut app, KeyCode::Esc);
+    assert!(app.error_modal.is_none());
+    assert!(app.date_picker.is_some());
+    assert_eq!(app.input_mode, InputMode::Editing);
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    assert!(app.date_picker.is_some());
+    key(&mut app, KeyCode::Esc);
+    assert!(app.date_picker.is_none());
 }
 
 #[test]
@@ -1802,7 +1828,10 @@ fn date_picker_validation_failures_stay_open_without_mutating() {
         assert_eq!(app.get_current_project().tasks[0].duration(), 3);
         assert_eq!(app.history.len(), 0);
         assert!(!app.is_dirty);
-        assert_eq!(app.status_message, "Constraint rejected: constraints are unsatisfiable.");
+        assert_eq!(error_message(&app), "Constraint rejected: constraints are unsatisfiable.");
+        key(&mut app, KeyCode::Esc);
+        assert!(app.error_modal.is_none());
+        assert!(app.date_picker.is_some());
         key(&mut app, KeyCode::Esc);
         assert!(app.date_picker.is_none());
     }
@@ -1817,10 +1846,16 @@ fn date_picker_validation_failures_stay_open_without_mutating() {
     blocked.input_buffer = "10/17/2026".into();
     key(&mut blocked, KeyCode::Enter);
     assert!(blocked.date_picker.is_some());
-    assert!(blocked.status_message.contains("Constraint rejected"));
+    assert!(error_message(&blocked).contains("Constraint rejected"));
     assert_eq!(blocked.get_current_project().tasks[1].start_date_constraint, None);
     assert_eq!(blocked.history.len(), 0);
+    assert_eq!(blocked.input_mode, InputMode::Editing);
     key(&mut blocked, KeyCode::Esc);
+    assert!(blocked.error_modal.is_none());
+    assert!(blocked.date_picker.is_some());
+    assert_eq!(blocked.input_mode, InputMode::Editing);
+    key(&mut blocked, KeyCode::Esc);
+    assert_eq!(blocked.input_mode, InputMode::Normal);
     key(&mut blocked, KeyCode::Esc);
     assert!(blocked.date_picker.is_none());
 }
@@ -1852,10 +1887,14 @@ fn date_picker_clear_commits_only_where_empty_is_valid() {
     key(&mut app, KeyCode::Enter);
     key(&mut app, KeyCode::Backspace);
     assert!(app.date_picker.is_some());
-    assert!(app.status_message.contains("Invalid date"));
+    assert!(error_message(&app).contains("Invalid date"));
     assert_eq!(app.get_current_project().project_start_date, date());
     assert_eq!(app.history.len(), 2);
     key(&mut app, KeyCode::Esc);
+    assert!(app.error_modal.is_none());
+    assert!(app.date_picker.is_some());
+    key(&mut app, KeyCode::Esc);
+    assert!(app.date_picker.is_none());
 
     app.focus_area = FocusArea::Tasks;
     app.table_state.select(Some(0));
@@ -1891,8 +1930,11 @@ fn date_picker_text_mode_backs_out_and_commits_through_validation() {
     key(&mut app, KeyCode::Enter);
     assert_eq!(app.input_mode, InputMode::Editing);
     assert!(app.date_picker.is_some());
-    assert!(app.status_message.contains("Invalid date"));
+    assert!(error_message(&app).contains("Invalid date"));
     assert_eq!(app.get_current_project().project_start_date, date());
+    key(&mut app, KeyCode::Esc);
+    assert!(app.error_modal.is_none());
+    assert_eq!(app.input_mode, InputMode::Editing);
     key(&mut app, KeyCode::Esc);
     assert_eq!(app.input_mode, InputMode::Normal);
     key(&mut app, KeyCode::Char('i'));
@@ -1992,7 +2034,8 @@ fn project_floor_edit_is_validated_atomically() {
     assert_eq!(save_buffer_to_task(&mut app), FieldSaveResult::Invalid);
     assert_eq!(app.get_current_project().project_start_date, original);
     assert_eq!(app.get_current_project().tasks[0].start_date, Some(date()));
-    assert!(app.status_message.contains("Constraint rejected"));
+    assert!(error_message(&app).contains("Constraint rejected"));
+    app.error_modal = None;
 
     app.get_current_project_mut().tasks[0].start_date_constraint = None;
     app.recalculate_schedule();
@@ -2015,5 +2058,170 @@ fn dependency_edit_rejects_infeasible_pin_without_mutation() {
     let task = &app.get_current_project().tasks[1];
     assert!(task.depend_on_constraints.is_empty());
     assert_eq!(task.start_date_constraint, Some(date()));
-    assert!(app.status_message.contains("Constraint rejected"));
+    assert!(error_message(&app).contains("Constraint rejected"));
+}
+
+#[test]
+fn error_modal_opens_for_hard_failures_not_prompts_or_noops() {
+    let mut single = app(vec![]);
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.status_message = "Status text".into();
+    app.focus_area = FocusArea::Project(ProjectField::StartDate);
+    app.input_mode = InputMode::Editing;
+    app.input_buffer = "not-a-date".into();
+    key(&mut app, KeyCode::Enter);
+    assert!(error_message(&app).contains("Invalid date"));
+    assert_eq!(app.status_message, "Status text");
+
+    key(&mut app, KeyCode::Char('q'));
+    assert!(app.error_modal.is_none());
+    assert!(!app.should_quit);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    assert_eq!(app.input_buffer, "not-a-date");
+    app.input_mode = InputMode::Normal;
+
+    app.status_message = "Status text".into();
+    key(&mut app, KeyCode::Char('u'));
+    assert!(app.error_modal.is_none());
+    assert_eq!(app.status_message, "Nothing to undo.");
+
+    ctrl(&mut app, 'f');
+    assert!(app.error_modal.is_none());
+    assert_eq!(app.status_message, "Todo list is empty!");
+
+    app.status_message = "Status text".into();
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Dependencies;
+    app.input_buffer = "bogus".into();
+    save_buffer_to_task(&mut app);
+    assert!(app.error_modal.is_none());
+    assert!(app.status_message.contains("Unknown dependency ID(s) ignored: bogus"));
+
+    ctrl(&mut single, 'd');
+    assert_eq!(single.all_projects.projects.len(), 1);
+    assert!(single.error_modal.is_none());
+    assert!(single.status_message.contains("Delete project"));
+    ctrl(&mut single, 'd');
+    assert_eq!(single.all_projects.projects.len(), 1);
+    assert_eq!(error_message(&single), "Cannot delete the only project.");
+    assert!(single.status_message.contains("Delete project"));
+}
+
+#[test]
+fn error_modal_key_handling_restores_underlying_state_and_help_overlay() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.status_message = "Status text".into();
+    app.show_error("Boom");
+    assert_eq!(app.status_message, "Status text");
+
+    for ignored in [KeyCode::Enter, KeyCode::Char('x'), KeyCode::Char('a')] {
+        key(&mut app, ignored);
+        assert!(app.error_modal.is_some());
+        assert!(!app.should_quit);
+    }
+
+    key(&mut app, KeyCode::Char('?'));
+    assert!(app.help_open);
+    assert!(app.error_modal.is_some());
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    assert!(find_text_in_buffer(buffer, "NAVIGATION").is_some());
+    assert!(find_text_in_buffer(buffer, "Boom").is_none());
+
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.help_open);
+    assert!(app.error_modal.is_some());
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("Boom"));
+    assert!(rendered.contains("Esc/q: Close"));
+
+    key(&mut app, KeyCode::Char('q'));
+    assert!(app.error_modal.is_none());
+    assert!(!app.should_quit);
+
+    app.input_mode = InputMode::Editing;
+    app.input_buffer = "kept".into();
+    app.show_error("Edit failed");
+    key(&mut app, KeyCode::Char('?'));
+    assert!(!app.help_open);
+    assert!(app.error_modal.is_some());
+    assert_eq!(app.input_buffer, "kept");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.error_modal.is_some());
+    assert_eq!(app.input_buffer, "kept");
+    key(&mut app, KeyCode::Esc);
+    assert!(app.error_modal.is_none());
+    assert_eq!(app.input_mode, InputMode::Editing);
+    assert_eq!(app.input_buffer, "kept");
+}
+
+#[test]
+fn error_modal_scrolls_wrapped_messages_and_uses_theme_error_accent() {
+    let message = (1..=40).map(|line| format!("line {line:02}")).collect::<Vec<_>>().join("\n");
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.show_error(message);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    assert!(find_text_in_buffer(buffer, "Error").is_some());
+    assert!(find_text_in_buffer(buffer, "line 01").is_some());
+    assert!(find_text_in_buffer(buffer, "line 40").is_none());
+    assert!(find_text_in_buffer(buffer, "PgUp/PgDn").is_some());
+    assert!(find_text_in_buffer(buffer, "Esc/q: Close").is_some());
+
+    key(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.error_modal.as_ref().unwrap().scroll, 1);
+    key(&mut app, KeyCode::PageDown);
+    assert_eq!(app.error_modal.as_ref().unwrap().scroll, 11);
+    key(&mut app, KeyCode::PageUp);
+    assert_eq!(app.error_modal.as_ref().unwrap().scroll, 1);
+    key(&mut app, KeyCode::Char('k'));
+    assert_eq!(app.error_modal.as_ref().unwrap().scroll, 0);
+    key(&mut app, KeyCode::Char('G'));
+    assert_eq!(app.error_modal.as_ref().unwrap().scroll, u16::MAX);
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let scroll = app.error_modal.as_ref().unwrap().scroll;
+    assert!(scroll > 0 && scroll < u16::MAX);
+    let buffer = terminal.backend().buffer();
+    assert!(find_text_in_buffer(buffer, "line 40").is_some());
+    assert!(find_text_in_buffer(buffer, "line 01").is_none());
+    assert!(find_text_in_buffer(buffer, "Esc/q: Close").is_some());
+    key(&mut app, KeyCode::Char('g'));
+    assert_eq!(app.error_modal.as_ref().unwrap().scroll, 0);
+    key(&mut app, KeyCode::End);
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    assert_eq!(app.error_modal.as_ref().unwrap().scroll, scroll);
+    key(&mut app, KeyCode::Home);
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    assert_eq!(app.error_modal.as_ref().unwrap().scroll, 0);
+
+    for theme in [Theme::Dark, Theme::Light] {
+        app.error_modal = None;
+        app.config.theme = theme;
+        app.show_error("Network failed.");
+        terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!(find_text_in_buffer(buffer, "Network failed.").is_some());
+        assert!(find_text_in_buffer(buffer, "Esc/q: Close").is_some());
+        let palette = Palette::for_theme(theme);
+        assert_eq!(buffer.cell(ratatui::layout::Position::new(20, 10)).unwrap().fg, palette.error_accent);
+        assert_eq!(buffer.cell(ratatui::layout::Position::new(20, 10)).unwrap().symbol(), "┌");
+    }
+}
+
+#[test]
+fn error_modal_shows_rejection_while_status_bar_keeps_dependency_warning() {
+    let mut app = app(vec![task(1, None, &[], 2), task(2, None, &[], 1)]);
+    app.get_current_project_mut().tasks[1].start_date_constraint = Some(date());
+    app.recalculate_schedule();
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(1));
+    app.selected_task_field = TaskField::Dependencies;
+    app.input_buffer = "bogus,1".into();
+    assert_eq!(save_buffer_to_task(&mut app), FieldSaveResult::Invalid);
+    assert!(app.status_message.contains("Unknown dependency ID(s) ignored: bogus"));
+    assert!(error_message(&app).contains("Constraint rejected"));
 }

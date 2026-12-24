@@ -137,8 +137,12 @@ _Avoid_: Help screen, help popup, keymap
 The modal list of optional Task table columns (Assigned To, Start Date, End Date, Duration, Progress, Dependencies) whose visibility can be toggled; Name is always shown. It takes exclusive input while open.
 _Avoid_: Column config popup, columns dialog
 
+**Error Modal**:
+The modal view shown immediately when a mutation or I/O operation inside the running app is rejected, displaying the error message over the current view. It takes exclusive input while open, closes on `Esc` or `q`, and returns to the underlying view or modal with its state intact. Warnings, no-ops, confirmations, and successes do not open it.
+_Avoid_: Error window, error dialog, error popup, toast
+
 **Status Bar**:
-The single-line strip at the bottom of the workspace that shows the latest status message, with access to Help in normal mode.
+The single-line strip at the bottom of the workspace that shows the latest non-error status message, with access to Help in normal mode.
 _Avoid_: Footer, status line
 
 ### Storage

@@ -66,12 +66,13 @@ boundary. `week_start` in `config.toml` chooses the first weekday (`monday` defa
 | `i` / `Tab` | Switch to raw text editing of the field (`date_format`, `today`, empty) |
 | `Backspace` / `Delete` | Commit the empty value where empty is meaningful (Task Start → `(auto)`, Project End → none) |
 
-In raw text mode `Enter` commits (success closes the picker; invalid input stays in text
-mode with the error), `Esc`/`Tab`/`i` return to the grid without applying, and a second
-`Esc` from the grid cancels. Invalid selections (for example an End Date before the
-start) keep the picker open with the existing error message; an unchanged commit closes
-without adding an undo entry. Inside the Task Modal the picker overlays the modal and
-returns to the same field when committed or cancelled.
+In raw text mode `Enter` commits (success closes the picker; invalid input opens the
+Error Modal and, after closing it, returns to text mode with the invalid text intact),
+`Esc`/`Tab`/`i` return to the grid without applying, and a second `Esc` from the grid
+cancels. Invalid selections (for example an End Date before the start) keep the picker
+open beneath the Error Modal; closing the Error Modal returns to the picker. An unchanged
+commit closes without adding an undo entry. Inside the Task Modal the picker overlays the
+modal and returns to the same field when committed or cancelled.
 
 ## 3. Task Management
 
@@ -262,3 +263,20 @@ editing text, `?` is inserted as a literal character instead of opening Help.
 | `PgDn`, `PgUp` | Scroll one page down/up |
 | `g` / `Home`, `G` / `End` | Jump to top/bottom |
 | `?` / `Esc` / `q` | Close it (does not quit the app), returning to the underlying modal if any |
+
+## 10. Error Modal
+
+Hard failures inside the running app (rejected constraint edits, invalid field input,
+failed saves/switches, failed pushes, scheduling failures) open the Error Modal
+immediately over the current view. Warnings, no-op messages, confirmations, and success
+messages stay in the Status Bar and do not open it. The Error Modal is the sole channel
+for those errors; it leaves the Status Bar message untouched and takes exclusive input
+while open.
+
+| Key | Interaction |
+|---|---|
+| `Esc` / `q` | Close the Error Modal (does not quit the app), returning to the underlying view, field edit, Date Picker, or modal with its state intact |
+| `j` / `Down`, `k` / `Up` | Scroll the wrapped message one line down/up when it overflows |
+| `PgDn`, `PgUp` | Scroll one page down/up |
+| `g` / `Home`, `G` / `End` | Jump to top/bottom |
+| `?` | Open the Help Modal over the Error Modal in normal mode; ignored while editing text |

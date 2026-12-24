@@ -334,6 +334,7 @@ struct Palette {
     selected_empty_bg: Color,
     calendar_today_fg: Color,
     calendar_today_bg: Color,
+    error_accent: Color,
     urgent_start: (u8, u8, u8),
     urgent_end: (u8, u8, u8),
 }
@@ -363,6 +364,7 @@ impl Palette {
                 selected_empty_bg: Color::Rgb(30, 35, 50),
                 calendar_today_fg: Color::Black,
                 calendar_today_bg: Color::Cyan,
+                error_accent: Color::Red,
                 urgent_start: (255, 220, 50),
                 urgent_end: (255, 80, 0),
             },
@@ -388,6 +390,7 @@ impl Palette {
                 selected_empty_bg: Color::Rgb(225, 232, 245),
                 calendar_today_fg: Color::Black,
                 calendar_today_bg: Color::Cyan,
+                error_accent: Color::Rgb(180, 0, 0),
                 urgent_start: (170, 125, 0),
                 urgent_end: (190, 50, 0),
             },
@@ -510,6 +513,12 @@ struct DatePickerState {
     text_editing: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ErrorModalState {
+    message: String,
+    scroll: u16,
+}
+
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum HighlightMode {
     Today,
@@ -549,6 +558,7 @@ struct App {
     deleted_projects: Vec<ProjectData>,
     help_open: bool,
     help_scroll: u16,
+    error_modal: Option<ErrorModalState>,
     editing_todo_name: bool,
     editing_subtask: bool,
     todo_subtask_index: Option<usize>,
@@ -820,6 +830,7 @@ impl App {
             deleted_projects: vec![],
             help_open: false,
             help_scroll: 0,
+            error_modal: None,
             editing_todo_name: false,
             editing_subtask: false,
             todo_subtask_index: None,
@@ -892,7 +903,7 @@ impl App {
 
     fn add_new_project(&mut self) {
         if let Err(error) = self.save_all_projects() {
-            self.status_message = format!("Project not created: {}", error);
+            self.show_error(format!("Project not created: {}", error));
             return;
         }
         let new_project_name = format!("New Project {}", self.all_projects.projects.len() + 1);
@@ -916,7 +927,7 @@ impl App {
 
     fn delete_current_project(&mut self) {
         if self.all_projects.projects.len() <= 1 {
-            self.status_message = "Cannot delete the only project.".to_string();
+            self.show_error("Cannot delete the only project.");
             return;
         }
 
@@ -1063,9 +1074,16 @@ impl App {
                 self.status_message = format!("Todo list pushed to ntfy.sh/{}", topic);
             },
             Err(e) => {
-                self.status_message = format!("Failed to push: {}", e);
+                self.show_error(format!("Failed to push: {}", e));
             }
         }
+    }
+
+    fn show_error(&mut self, message: impl Into<String>) {
+        self.error_modal = Some(ErrorModalState {
+            message: message.into(),
+            scroll: 0,
+        });
     }
 
     fn get_current_project(&self) -> &ProjectData {
@@ -1200,7 +1218,7 @@ impl App {
     fn recalculate_schedule(&mut self) {
         self.next_task_id = self.get_current_project().tasks.iter().map(|t| t.id).max().unwrap_or(0).saturating_add(1);
         if let Err(error) = compute_dates_for_project(self.get_current_project_mut()) {
-            self.status_message = format!("Some tasks could not be scheduled: {}.", error);
+            self.show_error(format!("Some tasks could not be scheduled: {}.", error));
         }
         self.normalize_selection();
     }
@@ -1517,7 +1535,7 @@ impl App {
             return;
         }
         if let Err(error) = self.save_all_projects() {
-            self.status_message = format!("Project not switched: {}", error);
+            self.show_error(format!("Project not switched: {}", error));
             return;
         }
         self.current_project_index = idx;
@@ -1544,7 +1562,7 @@ impl App {
             return;
         }
         if let Err(error) = self.save_all_projects() {
-            self.status_message = format!("Project not switched: {}", error);
+            self.show_error(format!("Project not switched: {}", error));
             return;
         }
         self.current_project_index = idx;
@@ -1603,7 +1621,7 @@ impl App {
                 candidate.tasks[selected_index].child_of_constraint = Some(new_parent_id);
                 reorder_task_tree(&mut candidate);
                 if let Err(error) = compute_dates_for_project(&mut candidate) {
-                    self.status_message = constraint_rejection_message(error);
+                    self.show_error(constraint_rejection_message(error));
                     return;
                 }
                 self.save_state_for_undo();
@@ -1631,7 +1649,7 @@ impl App {
             candidate.tasks[selected_index].child_of_constraint = parent_task_parent_id;
             reorder_task_tree(&mut candidate);
             if let Err(error) = compute_dates_for_project(&mut candidate) {
-                self.status_message = constraint_rejection_message(error);
+                self.show_error(constraint_rejection_message(error));
                 return;
             }
             self.save_state_for_undo();
@@ -2010,6 +2028,11 @@ fn dispatch_event(app: &mut App, ev: Event) {
                 app.normalize_selection();
                 return;
             }
+            if app.error_modal.is_some() {
+                handle_error_modal(app, key);
+                app.normalize_selection();
+                return;
+            }
             if app.date_picker.is_some() {
                 match app.input_mode {
                     InputMode::Normal => handle_date_picker_normal(app, key),
@@ -2052,6 +2075,37 @@ fn handle_help_modal(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('g') | KeyCode::Home => app.help_scroll = 0,
         KeyCode::Char('G') | KeyCode::End => app.help_scroll = max_scroll,
+        _ => {}
+    }
+}
+
+fn handle_error_modal(app: &mut App, key: KeyEvent) {
+    if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+        app.error_modal = None;
+        return;
+    }
+    if key.code == KeyCode::Char('?') {
+        if app.input_mode == InputMode::Normal {
+            open_help(app);
+        }
+        return;
+    }
+    let Some(modal) = app.error_modal.as_mut() else { return; };
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => {
+            modal.scroll = modal.scroll.saturating_add(1);
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            modal.scroll = modal.scroll.saturating_sub(1);
+        }
+        KeyCode::PageDown => {
+            modal.scroll = modal.scroll.saturating_add(10);
+        }
+        KeyCode::PageUp => {
+            modal.scroll = modal.scroll.saturating_sub(10);
+        }
+        KeyCode::Char('g') | KeyCode::Home => modal.scroll = 0,
+        KeyCode::Char('G') | KeyCode::End => modal.scroll = u16::MAX,
         _ => {}
     }
 }
@@ -2129,7 +2183,7 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                     }
                     Err(error) => {
                         app.save_conflict_pending = false;
-                        app.status_message = format!("Failed to save projects: {}", error);
+                        app.show_error(format!("Failed to save projects: {}", error));
                     }
                 }
             },
@@ -3028,7 +3082,7 @@ fn apply_project_date_input(app: &mut App, field: ProjectField, input: &str) -> 
     match field {
         ProjectField::StartDate => {
             let Some(date) = parse_date_input(input, &date_format) else {
-                app.status_message = invalid_date_message;
+                app.show_error(invalid_date_message);
                 return FieldSaveResult::Invalid;
             };
             let result = {
@@ -3051,7 +3105,7 @@ fn apply_project_date_input(app: &mut App, field: ProjectField, input: &str) -> 
             match result {
                 Ok(result) => result,
                 Err(error) => {
-                    app.status_message = constraint_rejection_message(error);
+                    app.show_error(constraint_rejection_message(error));
                     FieldSaveResult::Invalid
                 }
             }
@@ -3074,7 +3128,7 @@ fn apply_project_date_input(app: &mut App, field: ProjectField, input: &str) -> 
                     FieldSaveResult::Changed
                 }
             } else {
-                app.status_message = invalid_date_message;
+                app.show_error(invalid_date_message);
                 FieldSaveResult::Invalid
             }
         }
@@ -3092,7 +3146,7 @@ fn apply_date_picker_input(app: &mut App, input: &str) -> FieldSaveResult {
             .map(|index| index < app.get_current_project().tasks.len())
             .unwrap_or(false);
         if !valid_task {
-            app.status_message = "No task selected.".to_string();
+            app.show_error("No task selected.");
             return FieldSaveResult::Invalid;
         }
     }
@@ -3133,7 +3187,7 @@ fn commit_task_constraint_edit(app: &mut App, old_tasks: Vec<Task>) -> bool {
         Err(error) => {
             app.get_current_project_mut().tasks = old_tasks;
             let _ = compute_dates_for_project(app.get_current_project_mut());
-            app.status_message = constraint_rejection_message(error);
+            app.show_error(constraint_rejection_message(error));
             false
         }
     }
@@ -3193,7 +3247,7 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
                 return if commit_task_constraint_edit(app, old_tasks) { FieldSaveResult::Changed } else { FieldSaveResult::Invalid };
             }
             let Some(end) = parse_date_input(input, &date_format) else {
-                app.status_message = invalid_date_message;
+                app.show_error(invalid_date_message);
                 return FieldSaveResult::Invalid;
             };
             let old_tasks = app.get_current_project().tasks.clone();
@@ -3220,7 +3274,7 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
                 return if commit_task_constraint_edit(app, old_tasks) { FieldSaveResult::Changed } else { FieldSaveResult::Invalid };
             }
             let Some(new_start) = parse_date_input(input, &date_format) else {
-                app.status_message = invalid_date_message;
+                app.show_error(invalid_date_message);
                 return FieldSaveResult::Invalid;
             };
             let old_tasks = app.get_current_project().tasks.clone();
@@ -3269,11 +3323,11 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
                 project.tasks[index].start_date.unwrap_or(project.project_start_date)
             };
             let Some(duration) = parse_duration_input(input, task_start) else {
-                app.status_message = "Invalid duration: enter a positive number within the supported date range, optionally followed by w/m/y.".to_string();
+                app.show_error("Invalid duration: enter a positive number within the supported date range, optionally followed by w/m/y.");
                 return FieldSaveResult::Invalid;
             };
             let Some(duration) = Duration::try_days(duration) else {
-                app.status_message = "Invalid duration: enter a positive number within the supported date range, optionally followed by w/m/y.".to_string();
+                app.show_error("Invalid duration: enter a positive number within the supported date range, optionally followed by w/m/y.");
                 return FieldSaveResult::Invalid;
             };
             let old_tasks = app.get_current_project().tasks.clone();
@@ -3291,7 +3345,7 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
         }
         TaskField::Progress => {
             let Some(progress) = parse_progress_input(input) else {
-                app.status_message = "Invalid progress: enter a non-negative number.".to_string();
+                app.show_error("Invalid progress: enter a non-negative number.");
                 return FieldSaveResult::Invalid;
             };
             let task = &mut app.get_current_project_mut().tasks[index];
@@ -3490,7 +3544,7 @@ fn ui(frame: &mut Frame, app: &mut App) {
     render_footer(frame, footer_area, app);
 
     if let InputMode::Editing = app.input_mode {
-        if !app.todo_list_open && !app.task_modal_open && app.date_picker.is_none() {
+        if !app.todo_list_open && !app.task_modal_open && app.date_picker.is_none() && app.error_modal.is_none() {
         match app.focus_area {
             FocusArea::Project(field) => {
                 let y_offset = match field {
@@ -3585,6 +3639,11 @@ fn ui(frame: &mut Frame, app: &mut App) {
     // Render date picker overlay
     if app.date_picker.is_some() {
         render_date_picker(frame, app);
+    }
+
+    // Render error modal overlay above workspace modals
+    if app.error_modal.is_some() {
+        render_error_modal(frame, app);
     }
 
     // Render help screen overlay last (on top of everything)
@@ -4524,12 +4583,95 @@ fn help_content(palette: Palette) -> Vec<Line<'static>> {
         Line::from("  Ctrl+u           Restore deleted project"),
         Line::from("  Ctrl+n/Ctrl+p    Move project order"),
         Line::from(""),
+        Line::from(Span::styled("ERROR MODAL", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
+        Line::from("  Esc / q          Close"),
+        Line::from("  j/k, PgUp/PgDn   Scroll error message"),
+        Line::from("  ?                Open Help (normal mode)"),
+        Line::from(""),
         Line::from(Span::styled("GENERAL", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
         Line::from("  ?                Open Help (also inside modals)"),
         Line::from("  Ctrl+s           Save all projects"),
         Line::from("  u / Ctrl+r       Undo / Redo"),
         Line::from("  q                Quit"),
     ]
+}
+
+fn render_error_modal(frame: &mut Frame, app: &mut App) {
+    let Some(modal) = app.error_modal.as_ref() else { return; };
+    let message = modal.message.clone();
+    let palette = Palette::for_theme(app.config.theme);
+    let screen = frame.area();
+    let width = ((screen.width as u32 * 60) / 100).clamp(1, screen.width.max(1) as u32) as u16;
+    let max_height = ((screen.height as u32 * 80) / 100).clamp(1, screen.height.max(1) as u32) as u16;
+    let text_width = width.saturating_sub(3).max(1) as usize;
+    let lines = wrap_text(&message, text_width);
+    let desired_height = (lines.len() as u32 + 3).min(u16::MAX as u32) as u16;
+    let height = desired_height.min(max_height).max(3.min(screen.height));
+    let area = Rect {
+        x: screen.x + screen.width.saturating_sub(width) / 2,
+        y: screen.y + screen.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, area);
+
+    let block = Block::default()
+        .title(" Error ")
+        .title_alignment(Alignment::Center)
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(palette.error_accent));
+    let inner_area = block.inner(area);
+    frame.render_widget(block, area);
+
+    let content_height = inner_area.height.saturating_sub(1);
+    let visible_height = (content_height as usize).max(1);
+    let max_scroll = lines.len().saturating_sub(visible_height);
+    let scroll = modal.scroll.min(max_scroll as u16);
+    if let Some(modal) = app.error_modal.as_mut() {
+        modal.scroll = scroll;
+    }
+
+    let scroll_area = Rect {
+        height: content_height,
+        ..inner_area
+    };
+    let text_area = Rect {
+        width: inner_area.width.saturating_sub(1),
+        ..scroll_area
+    };
+    let body_lines: Vec<Line> = lines.iter().map(|line| {
+        Line::from(Span::styled(line.clone(), Style::default().fg(palette.primary_fg)))
+    }).collect();
+    let paragraph = Paragraph::new(body_lines)
+        .alignment(Alignment::Left)
+        .scroll((scroll, 0));
+    frame.render_widget(paragraph, text_area);
+
+    if max_scroll > 0 {
+        let mut scrollbar_state = ScrollbarState::new(max_scroll + 1)
+            .position(scroll as usize)
+            .viewport_content_length(visible_height);
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .thumb_style(Style::default().fg(palette.cool_accent))
+            .track_style(Style::default().fg(palette.muted_fg));
+        frame.render_stateful_widget(scrollbar, scroll_area, &mut scrollbar_state);
+    }
+
+    if inner_area.height > 0 {
+        let hint_area = Rect {
+            x: inner_area.x,
+            y: inner_area.y + content_height,
+            width: inner_area.width,
+            height: 1,
+        };
+        let hint_text = if max_scroll > 0 {
+            " j/k, PgUp/PgDn, g/G: Scroll | Esc/q: Close"
+        } else {
+            " Esc/q: Close"
+        };
+        let hint = Paragraph::new(Span::styled(hint_text, Style::default().fg(palette.cool_accent)));
+        frame.render_widget(hint, hint_area);
+    }
 }
 
 fn render_help_screen(frame: &mut Frame, app: &mut App) {
