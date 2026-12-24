@@ -23,7 +23,7 @@ An optional free-form, multi-line note attached to a Task. It is stored verbatim
 _Avoid_: Description, note, details
 
 **Parent Task**:
-A task whose dates and duration are derived from its child tasks rather than scheduled independently.
+A task whose dates and duration are derived from its child tasks rather than scheduled independently. A parent task has no manual start date of its own.
 _Avoid_: Group, summary task, epic
 
 **Child Task**:
@@ -46,11 +46,15 @@ The length of a task in days. For a parent task it is derived from the span of i
 _Avoid_: Length, effort
 
 **Manual Start Date**:
-An explicit start date set on a task that has no dependencies. Setting dependencies replaces it with the computed schedule.
+An explicit start date set on a task that is neither a parent task nor has dependencies. Setting dependencies replaces it with the computed schedule.
 _Avoid_: Fixed date, override date
 
+**Derived Field**:
+A task field calculated from the schedule or hierarchy rather than stored as manual input: a task's end date, a dependent task's start date, and a parent task's start date, end date, and duration.
+_Avoid_: Calculated field, computed field
+
 **Schedule**:
-The computed start and end dates of every task. A task without dependencies starts on its manual start date or the project start date; a dependent task starts the day after its latest dependency ends. Parent tasks span their children.
+The computed start and end dates of every task. A task without dependencies starts on its manual start date or the project start date; a dependent task starts the day after its latest dependency ends. Parent tasks span their children, and setting a parent task's start date shifts its whole subtree by the same offset.
 _Avoid_: Plan, calendar
 
 **Progress**:

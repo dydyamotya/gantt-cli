@@ -1534,6 +1534,146 @@ fn date_picker_grid_respects_week_start() {
 }
 
 #[test]
+fn table_marks_manual_start_and_leaf_duration_and_clears_parent_manual_start() {
+    let mut app = app(vec![
+        task(1, None, &[], 2),
+        task(2, Some(1), &[], 3),
+        task(3, Some(1), &[2], 1),
+    ]);
+    {
+        let tasks = &mut app.get_current_project_mut().tasks;
+        tasks[0].manual_start_date = Some(date()); // stale parent value must be cleared
+        tasks[1].manual_start_date = Some(date()); // manual leaf start
+    }
+    app.recalculate_schedule();
+    let parent = &app.get_current_project().tasks[0];
+    assert_eq!(parent.manual_start_date, None);
+    assert_eq!(parent.start_date, Some(date()));
+
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 30)).unwrap();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("10/17/2026*"), "manual child start should be marked");
+    assert!(rendered.contains("10/20/2026"), "dependency-derived child start should render");
+    assert!(!rendered.contains("10/20/2026*"), "calculated start must not be marked");
+    assert!(rendered.contains("3*"), "leaf duration is manually stored");
+    assert!(rendered.contains("1*"), "dependency-driven leaf duration is still stored");
+    assert!(!rendered.contains("4*"), "parent duration is derived from children");
+}
+
+#[test]
+fn parent_derived_fields_are_blocked_in_table_and_modal() {
+    let mut app = app(vec![task(1, None, &[], 2), task(2, Some(1), &[], 3)]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    for (field, message) in [
+        (TaskField::EndDate, "End Date is derived from children; edit a child task."),
+        (TaskField::Duration, "Duration is derived from children; edit a child task."),
+    ] {
+        app.selected_task_field = field;
+        key(&mut app, KeyCode::Enter);
+        assert!(app.date_picker.is_none());
+        assert_eq!(app.input_mode, InputMode::Normal);
+        assert_eq!(app.status_message, message);
+    }
+
+    app.selected_task_field = TaskField::Name;
+    key(&mut app, KeyCode::Char('o'));
+    assert!(app.task_modal_open);
+    for (field, message) in [
+        (TaskField::EndDate, "End Date is derived from children; edit a child task."),
+        (TaskField::Duration, "Duration is derived from children; edit a child task."),
+    ] {
+        app.task_modal_field = field;
+        key(&mut app, KeyCode::Enter);
+        assert!(app.date_picker.is_none());
+        assert_eq!(app.input_mode, InputMode::Normal);
+        assert_eq!(app.status_message, message);
+    }
+
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let rendered: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.matches("(derived from children)").count() >= 2);
+}
+
+#[test]
+fn parent_start_date_edit_shifts_whole_subtree() {
+    let oct17 = date();
+    let oct20 = NaiveDate::from_ymd_opt(2026, 10, 20).unwrap();
+    let nov1 = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+    let oct29 = NaiveDate::from_ymd_opt(2026, 10, 29).unwrap();
+    let mut app = app(vec![
+        task(1, None, &[], 2),
+        task(2, Some(1), &[], 3),
+        task(3, Some(1), &[2], 1),
+        task(4, Some(1), &[], 2),
+    ]);
+    app.get_current_project_mut().tasks[1].manual_start_date = Some(oct20);
+    app.recalculate_schedule();
+    // Parent spans child4 (project start Oct17) through child3 (Oct23).
+    assert_eq!(app.get_current_project().tasks[0].start_date, Some(oct17));
+    assert_eq!(app.get_current_project().tasks[0].end_date, Some(NaiveDate::from_ymd_opt(2026, 10, 23).unwrap()));
+    assert_eq!(app.get_current_project().tasks[3].manual_start_date, None);
+
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::StartDate;
+    key(&mut app, KeyCode::Enter);
+    let picker = app.date_picker.expect("parent start should open the date picker");
+    assert_eq!(picker.highlighted, oct17);
+    key(&mut app, KeyCode::Char('i'));
+    assert_eq!(app.input_mode, InputMode::Editing);
+    assert_eq!(app.input_buffer, "10/17/2026");
+    app.input_buffer = "10/29/2026".into();
+    key(&mut app, KeyCode::Enter);
+    assert!(app.date_picker.is_none());
+
+    let tasks = &app.get_current_project().tasks;
+    assert_eq!(tasks[0].manual_start_date, None);
+    assert_eq!(tasks[0].start_date, Some(oct29));
+    assert_eq!(tasks[0].end_date, Some(NaiveDate::from_ymd_opt(2026, 11, 4).unwrap()));
+    assert_eq!(tasks[1].manual_start_date, Some(nov1));
+    assert_eq!(tasks[2].manual_start_date, None);
+    assert_eq!(tasks[2].start_date, Some(NaiveDate::from_ymd_opt(2026, 11, 4).unwrap()));
+    assert_eq!(tasks[3].manual_start_date, Some(oct29));
+    assert_eq!(tasks[3].start_date, Some(oct29));
+    assert_eq!(app.history.len(), 1);
+    assert!(app.is_dirty);
+
+    key(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.get_current_project().tasks[1].manual_start_date, Some(oct20));
+    assert_eq!(app.get_current_project().tasks[3].manual_start_date, None);
+    assert_eq!(app.get_current_project().tasks[0].start_date, Some(oct17));
+}
+
+#[test]
+fn clearing_parent_start_date_is_rejected_without_mutation() {
+    let mut app = app(vec![task(1, None, &[], 2), task(2, Some(1), &[], 3)]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::StartDate;
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Backspace);
+    assert!(app.date_picker.is_some());
+    assert_eq!(app.status_message, "Parent task start is derived from children; pick a date to shift them.");
+    assert_eq!(app.history.len(), 0);
+    assert!(!app.is_dirty);
+}
+
+#[test]
+fn stale_parent_manual_start_is_normalized_on_load_and_save() {
+    let file = TestData::new();
+    let mut data = app(vec![task(1, None, &[], 2), task(2, Some(1), &[], 3)]).all_projects;
+    data.projects[0].tasks[0].manual_start_date = Some(date());
+    let mut loaded = file.load(&data);
+    assert_eq!(loaded.get_current_project().tasks[0].manual_start_date, None);
+    loaded.save_all_projects().unwrap();
+    let saved: AllProjectsData = serde_json::from_slice(&fs::read(file.path()).unwrap()).unwrap();
+    assert_eq!(saved.projects[0].tasks[0].manual_start_date, None);
+}
+
+#[test]
 fn date_picker_initial_highlight_matches_each_date_field() {
     let mut app = app(vec![task(1, None, &[], 3), task(2, None, &[], 2)]);
     let project_start = NaiveDate::from_ymd_opt(2026, 10, 17).unwrap();

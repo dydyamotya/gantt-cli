@@ -1839,7 +1839,15 @@ fn compute_dates_for_project(project: &mut ProjectData) -> bool {
         pending_count[index] = prerequisites.len();
         for prerequisite in prerequisites { dependants[prerequisite].push(index); }
     }
-    for task in &mut project.tasks { task.start_date = None; task.end_date = None; }
+    for (index, task) in project.tasks.iter_mut().enumerate() {
+        task.start_date = None;
+        task.end_date = None;
+        // Parent dates and duration are derived from their children, so a
+        // stored manual start would be a phantom value.
+        if !children[index].is_empty() {
+            task.manual_start_date = None;
+        }
+    }
     let mut ready: VecDeque<usize> = pending_count.iter().enumerate()
         .filter_map(|(i, n)| if *n == 0 { Some(i) } else { None }).collect();
     while let Some(index) = ready.pop_front() {
@@ -2214,7 +2222,9 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 }
                 FocusArea::Tasks => {
                     if let Some(selected_index) = app.table_state.selected() {
-                        if task_field_is_editable(app, selected_index, app.selected_task_field) {
+                        if let Some(message) = task_field_edit_error(app, selected_index, app.selected_task_field) {
+                            app.status_message = message;
+                        } else {
                             match app.selected_task_field {
                                 TaskField::StartDate | TaskField::EndDate => {
                                     open_date_picker(app, DatePickerTarget::Task(app.selected_task_field));
@@ -2224,8 +2234,6 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                                     load_buffer_for_editing(app);
                                 }
                             }
-                        } else {
-                            app.status_message = "Cannot edit Start Date: dependencies are not all finished.".to_string();
                         }
                     }
                 }
@@ -2552,19 +2560,89 @@ fn handle_todo_modal_normal(app: &mut App, key: KeyEvent) {
     }
 }
 
-fn task_field_is_editable(app: &App, task_index: usize, field: TaskField) -> bool {
-    if field != TaskField::StartDate {
-        return true;
+fn task_is_parent(tasks: &[Task], task_id: u32) -> bool {
+    tasks.iter().any(|task| task.parent_id == Some(task_id))
+}
+
+fn task_start_is_manual(task: &Task, is_parent: bool) -> bool {
+    !is_parent && task.dependencies.is_empty() && task.manual_start_date.is_some()
+}
+
+fn task_field_edit_error(app: &App, task_index: usize, field: TaskField) -> Option<String> {
+    if task_field_is_editable(app, task_index, field) {
+        return None;
     }
+    let project = app.get_current_project();
+    if let Some(task) = project.tasks.get(task_index) {
+        if task_is_parent(&project.tasks, task.id) && matches!(field, TaskField::EndDate | TaskField::Duration) {
+            let label = match field {
+                TaskField::EndDate => "End Date",
+                TaskField::Duration => "Duration",
+                _ => "",
+            };
+            return Some(format!("{} is derived from children; edit a child task.", label));
+        }
+    }
+    Some("Cannot edit Start Date: dependencies are not all finished.".to_string())
+}
+
+fn task_field_is_editable(app: &App, task_index: usize, field: TaskField) -> bool {
     let current_project = app.get_current_project();
     let Some(task) = current_project.tasks.get(task_index) else {
         return false;
     };
+    if task_is_parent(&current_project.tasks, task.id) {
+        // A parent's Start Date is an entry point for shifting its subtree;
+        // End Date and Duration are strictly derived.
+        return field != TaskField::EndDate && field != TaskField::Duration;
+    }
+    if field != TaskField::StartDate {
+        return true;
+    }
     task.dependencies.is_empty() || task.dependencies.iter().all(|dep_id| {
         current_project.tasks.iter()
             .find(|t| t.id == *dep_id)
             .map_or(false, |t| t.progress == 100)
     })
+}
+
+// Shift every leaf descendant that is not dependency-driven by `delta_days`.
+// Nested parents stay derived, and dependency-driven tasks follow their
+// shifted prerequisites during the normal recalculation.
+fn shift_task_subtree(project: &mut ProjectData, parent_id: u32, delta_days: i64) -> Result<bool, String> {
+    let mut subtree_ids = HashSet::new();
+    subtree_ids.insert(parent_id);
+    loop {
+        let mut added = false;
+        for task in &project.tasks {
+            if let Some(pid) = task.parent_id {
+                if subtree_ids.contains(&pid) && subtree_ids.insert(task.id) {
+                    added = true;
+                }
+            }
+        }
+        if !added { break; }
+    }
+    let parent_ids: HashSet<u32> = project.tasks.iter().filter_map(|t| t.parent_id).collect();
+    let mut updates: Vec<(usize, NaiveDate)> = Vec::new();
+    for (index, task) in project.tasks.iter().enumerate() {
+        if task.id == parent_id || !subtree_ids.contains(&task.id) { continue; }
+        if parent_ids.contains(&task.id) || !task.dependencies.is_empty() { continue; }
+        let base = task.manual_start_date.or(task.start_date);
+        let Some(base) = base else { continue; };
+        let Some(shifted) = add_days(base, delta_days) else {
+            return Err("Cannot shift child tasks: date is out of the supported range.".to_string());
+        };
+        if task_end(shifted, task.duration).is_none() {
+            return Err("Cannot shift child tasks: date is out of the supported range.".to_string());
+        }
+        updates.push((index, shifted));
+    }
+    if updates.is_empty() { return Ok(false); }
+    for (index, date) in updates {
+        project.tasks[index].manual_start_date = Some(date);
+    }
+    Ok(true)
 }
 
 fn move_task_modal_field(app: &mut App, delta: i32) {
@@ -2600,8 +2678,8 @@ fn handle_task_modal_normal(app: &mut App, key: KeyEvent) {
                     return;
                 }
                 let field = app.task_modal_field;
-                if !task_field_is_editable(app, index, field) {
-                    app.status_message = "Cannot edit Start Date: dependencies are not all finished.".to_string();
+                if let Some(message) = task_field_edit_error(app, index, field) {
+                    app.status_message = message;
                     return;
                 }
                 match field {
@@ -2883,7 +2961,8 @@ fn go_to_bottom(app: &mut App) {
 
 fn task_field_edit_text(app: &App, task_index: usize, field: TaskField) -> String {
     let date_format = &app.config.date_format;
-    let task = &app.get_current_project().tasks[task_index];
+    let project = app.get_current_project();
+    let task = &project.tasks[task_index];
     match field {
         TaskField::Name => task.name.clone(),
         TaskField::AssignedTo => task.assigned_to.clone(),
@@ -2897,7 +2976,14 @@ fn task_field_edit_text(app: &App, task_index: usize, field: TaskField) -> Strin
                 .join(", ")
         }
         TaskField::EndDate => task.end_date.map_or("".to_string(), |d| format_date_input(d, date_format)),
-        TaskField::StartDate => task.manual_start_date.map_or("".to_string(), |d| format_date_input(d, date_format)),
+        TaskField::StartDate => {
+            let date = if task_is_parent(&project.tasks, task.id) {
+                task.start_date
+            } else {
+                task.manual_start_date
+            };
+            date.map_or("".to_string(), |d| format_date_input(d, date_format))
+        }
         TaskField::Link => task.link.clone().unwrap_or_default(),
         TaskField::Comment => task.comment.clone(),
     }
@@ -3105,6 +3191,44 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
             }
         }
         TaskField::StartDate => {
+            let is_parent = {
+                let project = app.get_current_project();
+                project.tasks.get(index).map_or(false, |task| task_is_parent(&project.tasks, task.id))
+            };
+            if is_parent {
+                if input.is_empty() {
+                    app.status_message = "Parent task start is derived from children; pick a date to shift them.".to_string();
+                    return FieldSaveResult::Invalid;
+                }
+                let Some(new_start) = parse_date_input(input, &date_format) else {
+                    app.status_message = invalid_date_message;
+                    return FieldSaveResult::Invalid;
+                };
+                let (parent_id, old_start) = {
+                    let project = app.get_current_project();
+                    let task = &project.tasks[index];
+                    (task.id, task.start_date)
+                };
+                let Some(old_start) = old_start else {
+                    app.status_message = "Cannot shift parent task: it has no computed start date.".to_string();
+                    return FieldSaveResult::Invalid;
+                };
+                let delta = (new_start - old_start).num_days();
+                if delta == 0 {
+                    return FieldSaveResult::Unchanged;
+                }
+                return match shift_task_subtree(app.get_current_project_mut(), parent_id, delta) {
+                    Ok(true) => {
+                        app.status_message = format!("Shifted child tasks by {} day(s).", delta);
+                        FieldSaveResult::Changed
+                    }
+                    Ok(false) => FieldSaveResult::Unchanged,
+                    Err(message) => {
+                        app.status_message = message;
+                        FieldSaveResult::Invalid
+                    }
+                };
+            }
             if input.is_empty() {
                 let task = &mut app.get_current_project_mut().tasks[index];
                 let old_manual_start = task.manual_start_date;
@@ -3315,7 +3439,14 @@ fn calculate_column_widths(app: &App) -> [u16; 8] {
     let date_col_width = UnicodeWidthStr::width(date_sample.as_str()) as u16;
     let start_col_width = if vis.start_date { date_col_width + PADDING } else { 0 };
     let end_col_width = if vis.end_date { date_col_width + PADDING } else { 0 };
-    let dur_col_width = if vis.duration { UnicodeWidthStr::width("Dur").max(4) as u16 + PADDING } else { 0 };
+    let parent_ids: HashSet<u32> = current_project.tasks.iter().filter_map(|t| t.parent_id).collect();
+    let duration_text_width = current_project.tasks.iter().map(|t| {
+        let marker = if parent_ids.contains(&t.id) { "" } else { "*" };
+        1 + UnicodeWidthStr::width(format!("{}{}", t.duration, marker).as_str())
+    }).max().unwrap_or(0) as u16;
+    let dur_col_width = if vis.duration {
+        (UnicodeWidthStr::width("Dur").max(4) as u16).max(duration_text_width) + PADDING
+    } else { 0 };
     let prog_col_width = if vis.progress { UnicodeWidthStr::width("Prog%").max(4) as u16 + PADDING } else { 0 };
 
     let deps_col_width = if vis.dependencies {
@@ -3590,8 +3721,17 @@ fn render_task_modal(frame: &mut Frame, app: &mut App) {
     let parent = task.parent_id
         .and_then(|id| display_ids.get(&id).cloned())
         .unwrap_or_else(|| "-".to_string());
-    let manual_start = task.manual_start_date
-        .map_or_else(|| "(auto)".to_string(), |d| format_date_input(d, &date_format));
+    let is_parent = task_is_parent(&app.get_current_project().tasks, task.id);
+    let start_label = if is_parent { "Start Date" } else { "Manual Start Date" };
+    let start_value = if is_parent {
+        task.start_date.map_or_else(|| "-".to_string(), |d| format_date_input(d, &date_format))
+    } else {
+        task.manual_start_date
+            .map_or_else(|| "(auto)".to_string(), |d| format_date_input(d, &date_format))
+    };
+    let end_date_text = format_date(task.end_date);
+    let end_date = if is_parent { format!("{} (derived from children)", end_date_text) } else { end_date_text };
+    let duration = if is_parent { format!("{} (derived from children)", task.duration) } else { task.duration.to_string() };
     let dependencies = task.dependencies.iter()
         .map(|dep_id| display_ids.get(dep_id).cloned().unwrap_or_else(|| "?".to_string()))
         .collect::<Vec<_>>()
@@ -3601,11 +3741,11 @@ fn render_task_modal(frame: &mut Frame, app: &mut App) {
         (None, "Outline ID", outline_id),
         (Some(TaskField::Name), "Name", task.name.clone()),
         (Some(TaskField::AssignedTo), "Assigned To", task.assigned_to.clone()),
-        (Some(TaskField::StartDate), "Manual Start Date", manual_start),
+        (Some(TaskField::StartDate), start_label, start_value),
         (None, "Scheduled Start", format_date(task.start_date)),
-        (Some(TaskField::EndDate), "End Date", format_date(task.end_date)),
+        (Some(TaskField::EndDate), "End Date", end_date),
         (None, "Scheduled End", format_date(task.end_date)),
-        (Some(TaskField::Duration), "Duration", task.duration.to_string()),
+        (Some(TaskField::Duration), "Duration", duration),
         (Some(TaskField::Progress), "Progress", task.progress.to_string()),
         (Some(TaskField::Dependencies), "Dependencies", dependencies),
         (Some(TaskField::Link), "Link", task.link.clone().unwrap_or_default()),
@@ -3844,9 +3984,11 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
     frame.render_widget(header_table, header_area);
 
     let display_ids = app.generate_task_display_ids();
+    let parent_ids: HashSet<u32> = current_project.tasks.iter().filter_map(|t| t.parent_id).collect();
 
     let rows = current_project.tasks.iter().enumerate().map(|(i, task)| {
         let is_selected_row = app.table_state.selected() == Some(i);
+        let is_parent = parent_ids.contains(&task.id);
         
         let is_selected_in_todo = if app.todo_list_open {
             if let Some(todo_idx) = app.todo_list_state.selected() {
@@ -3932,12 +4074,17 @@ fn render_task_table(frame: &mut Frame, area: Rect, app: &mut App, column_widths
 
         let name_display = format!("{}{}", indent, task.name);
 
+        let start_text = task.start_date.map_or_else(|| "-".to_string(), |d| {
+            let formatted = format_date_input(d, &date_format);
+            if task_start_is_manual(task, is_parent) { format!("{}*", formatted) } else { formatted }
+        });
+        let duration_text = if is_parent { task.duration.to_string() } else { format!("{}*", task.duration) };
         let cells_data = vec![
             (TaskField::Name, name_display),
             (TaskField::AssignedTo, task.assigned_to.clone()),
-            (TaskField::StartDate, task.start_date.map_or_else(|| "-".to_string(), |d| format_date_input(d, &date_format))),
+            (TaskField::StartDate, start_text),
             (TaskField::EndDate, task.end_date.map_or_else(|| "-".to_string(), |d| format_date_input(d, &date_format))),
-            (TaskField::Duration, task.duration.to_string()),
+            (TaskField::Duration, duration_text),
             (TaskField::Progress, task.progress.to_string()),
             (TaskField::Dependencies, deps_str),
         ];
@@ -4318,6 +4465,8 @@ fn help_content(palette: Palette) -> Vec<Line<'static>> {
         Line::from("  g/G              Go to top/bottom"),
         Line::from(""),
         Line::from(Span::styled("TASK OPERATIONS", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
+        Line::from("  * = manually set value (Start/Duration); unmarked = calculated"),
+        Line::from("  Parent Start Date edit shifts all child dates"),
         Line::from("  a                Add sibling task"),
         Line::from("  A                Add top-level task"),
         Line::from("  s                Add subtask"),
