@@ -2225,3 +2225,151 @@ fn error_modal_shows_rejection_while_status_bar_keeps_dependency_warning() {
     assert!(app.status_message.contains("Unknown dependency ID(s) ignored: bogus"));
     assert!(error_message(&app).contains("Constraint rejected"));
 }
+
+#[test]
+fn delete_key_clears_constraints_from_selected_task_cell() {
+    let mut app = app(vec![task(1, None, &[], 3), task(2, None, &[1], 2)]);
+    let tasks = &mut app.get_current_project_mut().tasks;
+    tasks[0].start_date_constraint = Some(NaiveDate::from_ymd_opt(2026, 10, 20).unwrap());
+    tasks[0].end_date_constraint = Some(NaiveDate::from_ymd_opt(2026, 10, 22).unwrap());
+    app.recalculate_schedule();
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.status_message = "Status text".into();
+
+    app.selected_task_field = TaskField::StartDate;
+    key(&mut app, KeyCode::Delete);
+    let task = &app.get_current_project().tasks[0];
+    assert_eq!(task.start_date_constraint, None);
+    assert_eq!(task.end_date_constraint, Some(NaiveDate::from_ymd_opt(2026, 10, 22).unwrap()));
+    assert_eq!(task.duration_constraint, Duration::try_days(3));
+    assert_eq!(task.start_date, Some(NaiveDate::from_ymd_opt(2026, 10, 20).unwrap()));
+    assert_eq!(app.history.len(), 1);
+    assert!(app.is_dirty);
+    assert_eq!(app.status_message, "Status text");
+    assert!(app.error_modal.is_none());
+
+    app.selected_task_field = TaskField::EndDate;
+    key(&mut app, KeyCode::Delete);
+    let task = &app.get_current_project().tasks[0];
+    assert_eq!(task.end_date_constraint, None);
+    assert_eq!(task.duration_constraint, Duration::try_days(3));
+    assert_eq!(app.history.len(), 2);
+
+    app.selected_task_field = TaskField::Duration;
+    key(&mut app, KeyCode::Delete);
+    let task = &app.get_current_project().tasks[0];
+    assert_eq!(task.duration_constraint, None);
+    assert_eq!(task.start_date, Some(date()));
+    assert_eq!(task.end_date, Some(date()));
+    assert_eq!(task.duration(), 1);
+    assert_eq!(app.history.len(), 3);
+
+    app.table_state.select(Some(1));
+    app.selected_task_field = TaskField::Dependencies;
+    key(&mut app, KeyCode::Delete);
+    assert!(app.get_current_project().tasks[1].depend_on_constraints.is_empty());
+    assert_eq!(app.history.len(), 4);
+
+    key(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.get_current_project().tasks[1].depend_on_constraints, BTreeSet::from([1]));
+    assert_eq!(app.history.len(), 3);
+}
+
+#[test]
+fn delete_key_is_a_noop_without_constraint_and_outside_task_table() {
+    let mut app = app(vec![task(1, None, &[], 2), task(2, Some(1), &[], 1)]);
+    app.get_current_project_mut().tasks[1].start_date_constraint = Some(date());
+    app.recalculate_schedule();
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(1));
+    app.status_message = "Status text".into();
+
+    app.selected_task_field = TaskField::Name;
+    key(&mut app, KeyCode::Delete);
+    assert_eq!(app.status_message, "No constraint to clear.");
+    assert_eq!(app.history.len(), 0);
+    assert!(!app.is_dirty);
+    assert!(app.error_modal.is_none());
+    assert_eq!(app.get_current_project().tasks[1].child_of_constraint, Some(1));
+
+    for field in [TaskField::AssignedTo, TaskField::Progress, TaskField::Comment] {
+        app.selected_task_field = field;
+        app.status_message = "Status text".into();
+        key(&mut app, KeyCode::Delete);
+        assert_eq!(app.status_message, "No constraint to clear.");
+        assert_eq!(app.history.len(), 0);
+    }
+
+    app.selected_task_field = TaskField::StartDate;
+    key(&mut app, KeyCode::Delete);
+    assert_eq!(app.get_current_project().tasks[1].start_date_constraint, None);
+    assert_eq!(app.history.len(), 1);
+    key(&mut app, KeyCode::Delete);
+    assert_eq!(app.status_message, "No constraint to clear.");
+    assert_eq!(app.history.len(), 1);
+
+    app.get_current_project_mut().tasks[0].start_date_constraint = Some(date());
+    app.recalculate_schedule();
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::StartDate;
+    app.status_message = "Status text".into();
+    app.focus_area = FocusArea::Project(ProjectField::Name);
+    key(&mut app, KeyCode::Delete);
+    assert_eq!(app.status_message, "Status text");
+    assert_eq!(app.get_current_project().tasks[0].start_date_constraint, Some(date()));
+    assert_eq!(app.history.len(), 1);
+
+    app.focus_area = FocusArea::Tasks;
+    app.task_modal_open = true;
+    key(&mut app, KeyCode::Delete);
+    assert_eq!(app.get_current_project().tasks[0].start_date_constraint, Some(date()));
+    assert_eq!(app.history.len(), 1);
+    app.task_modal_open = false;
+
+    app.input_mode = InputMode::Editing;
+    app.input_buffer = "10/20/2026".into();
+    key(&mut app, KeyCode::Delete);
+    assert_eq!(app.input_buffer, "10/20/2026");
+    assert_eq!(app.get_current_project().tasks[0].start_date_constraint, Some(date()));
+    assert_eq!(app.history.len(), 1);
+}
+
+#[test]
+fn delete_key_removes_pin_markers_from_task_table() {
+    let mut app = app(vec![task(1, None, &[], 3), task(2, None, &[1], 2)]);
+    let task = &mut app.get_current_project_mut().tasks[1];
+    task.start_date_constraint = Some(NaiveDate::from_ymd_opt(2026, 10, 20).unwrap());
+    task.end_date_constraint = Some(NaiveDate::from_ymd_opt(2026, 10, 21).unwrap());
+    app.recalculate_schedule();
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(1));
+    let render = |app: &mut App| {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 30)).unwrap();
+        terminal.draw(|frame| ui(frame, app)).unwrap();
+        terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect::<String>()
+    };
+
+    let rendered = render(&mut app);
+    assert!(rendered.contains("10/20/2026*"));
+    assert!(rendered.contains("10/21/2026*"));
+    assert!(rendered.contains("2*"));
+
+    app.selected_task_field = TaskField::Duration;
+    key(&mut app, KeyCode::Delete);
+    let rendered = render(&mut app);
+    assert!(rendered.contains("10/20/2026*"));
+    assert!(rendered.contains("10/21/2026*"));
+    assert!(!rendered.contains("2*"));
+
+    app.selected_task_field = TaskField::EndDate;
+    key(&mut app, KeyCode::Delete);
+    let rendered = render(&mut app);
+    assert!(rendered.contains("10/20/2026*"));
+    assert!(!rendered.contains("10/21/2026*"));
+
+    app.selected_task_field = TaskField::StartDate;
+    key(&mut app, KeyCode::Delete);
+    let rendered = render(&mut app);
+    assert!(!rendered.contains("10/20/2026*"));
+}

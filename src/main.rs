@@ -2288,6 +2288,7 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
             load_buffer_for_editing(app);
         }
         KeyCode::Char('D') => app.delete_selected_task(),
+        KeyCode::Delete => clear_selected_task_constraint(app),
         KeyCode::Char('u') => app.undo(),
         KeyCode::Char('t') => {
             let today_date = app.today; // Capture app.today before mutable borrow
@@ -3377,6 +3378,45 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
                 FieldSaveResult::Changed
             }
         }
+    }
+}
+
+fn clear_selected_task_constraint(app: &mut App) {
+    if app.focus_area != FocusArea::Tasks {
+        return;
+    }
+    let Some(index) = app.table_state.selected() else { return; };
+    let field = app.selected_task_field;
+    let Some(task) = app.get_current_project().tasks.get(index) else { return; };
+    let has_constraint = match field {
+        TaskField::StartDate => task.start_date_constraint.is_some(),
+        TaskField::EndDate => task.end_date_constraint.is_some(),
+        TaskField::Duration => task.duration_constraint.is_some(),
+        TaskField::Dependencies => !task.depend_on_constraints.is_empty(),
+        _ => false,
+    };
+    if !has_constraint {
+        app.status_message = "No constraint to clear.".to_string();
+        return;
+    }
+
+    let mut snapshot_projects = app.all_projects.clone();
+    snapshot_projects.active_project_index = app.current_project_index;
+    let snapshot_deleted = app.deleted_projects.clone();
+    let snapshot_config = app.config.clone();
+
+    match apply_task_field_input(app, index, field, "") {
+        FieldSaveResult::Changed => {
+            app.history.push(HistoryState {
+                all_projects: snapshot_projects,
+                deleted_projects: snapshot_deleted,
+                config: snapshot_config,
+            });
+            app.redo_history.clear();
+            app.is_dirty = true;
+            app.recalculate_schedule();
+        }
+        FieldSaveResult::Unchanged | FieldSaveResult::Invalid => {}
     }
 }
 

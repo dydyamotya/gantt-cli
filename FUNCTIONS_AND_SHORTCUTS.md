@@ -82,6 +82,7 @@ modal and returns to the same field when committed or cancelled.
 | `A` | Add a new top-level task at the end of the list and open it for naming |
 | `s` | Add a subtask under the selected task, defaulting its start date to the parent's |
 | `D` | Delete the selected task |
+| `Delete` | Clear the constraint in the selected task-table cell (Start Date pin, End Date pin, Duration pin, or all Dependencies); displays `No constraint to clear.` if the cell has no constraint |
 | `Enter` | Edit the selected field of the selected task |
 | `o` | Open the Task Modal for the selected task (only when the task table is focused) |
 | `>` | Indent the task — makes it a child of the task directly above it |
@@ -116,7 +117,10 @@ flexible children; conflicting pins on children reject the edit.
 
 In the task table, pinned values carry a `*` suffix: a Start Date pin, End Date pin, or
 Duration pin. Unmarked Start/End/Duration values are solver-projected, and parent dates
-without pins are derived from their children.
+without pins are derived from their children. In normal mode, pressing `Delete` on Start
+Date, End Date, Duration, or Dependencies clears that cell's constraint (all
+dependencies for the Dependencies cell); Name, Assigned, and Progress cells are not
+constraints, and the parent link is removed with `<` instead.
 
 ### Task Modal
 
