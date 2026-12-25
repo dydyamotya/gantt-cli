@@ -85,8 +85,8 @@ modal and returns to the same field when committed or cancelled.
 | `Delete` | Clear the constraint in the selected task-table cell (Start Date pin, End Date pin, Duration pin, or all Dependencies); displays `No constraint to clear.` if the cell has no constraint |
 | `Enter` | Edit the selected field of the selected task |
 | `o` | Open the Task Modal for the selected task (only when the task table is focused) |
-| `>` | Indent the task — makes it a child of the task directly above it |
-| `<` | Unindent the task — promotes it to its parent's level |
+| `>` | Indent the task by one level — makes it a child of its previous sibling |
+| `<` | Unindent the task by one level — promotes it to its parent's level |
 | `Shift+K` | Move the task (and its whole subtree) up, skipping over its parent's boundary |
 | `Shift+J` | Move the task (and its whole subtree) down |
 

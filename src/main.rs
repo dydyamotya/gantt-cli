@@ -1609,26 +1609,28 @@ impl App {
 
     fn indent_task(&mut self) {
         if let Some(selected_index) = self.table_state.selected() {
-            if selected_index > 0 {
-                let tasks = &self.get_current_project().tasks;
-                let task_id = tasks[selected_index].id;
-                let new_parent_id = tasks[selected_index - 1].id;
-                if task_id == new_parent_id {
-                    return;
-                }
-
-                let mut candidate = self.get_current_project().clone();
-                candidate.tasks[selected_index].child_of_constraint = Some(new_parent_id);
-                reorder_task_tree(&mut candidate);
-                if let Err(error) = compute_dates_for_project(&mut candidate) {
-                    self.show_error(constraint_rejection_message(error));
-                    return;
-                }
-                self.save_state_for_undo();
-                self.all_projects.projects[self.current_project_index] = candidate;
-                self.table_state.select(self.get_current_project().tasks.iter().position(|t| t.id == task_id));
-                self.recalculate_schedule();
+            let tasks = &self.get_current_project().tasks;
+            if selected_index >= tasks.len() {
+                return;
             }
+            let task_id = tasks[selected_index].id;
+            let parent_id = tasks[selected_index].child_of_constraint;
+            // Indent by one level only: become a child of the previous sibling.
+            let Some(previous_sibling_id) = tasks[..selected_index].iter().rev()
+                .find(|t| t.child_of_constraint == parent_id)
+                .map(|t| t.id) else { return; };
+
+            let mut candidate = self.get_current_project().clone();
+            candidate.tasks[selected_index].child_of_constraint = Some(previous_sibling_id);
+            reorder_task_tree(&mut candidate);
+            if let Err(error) = compute_dates_for_project(&mut candidate) {
+                self.show_error(constraint_rejection_message(error));
+                return;
+            }
+            self.save_state_for_undo();
+            self.all_projects.projects[self.current_project_index] = candidate;
+            self.table_state.select(self.get_current_project().tasks.iter().position(|t| t.id == task_id));
+            self.recalculate_schedule();
         }
     }
 

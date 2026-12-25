@@ -237,6 +237,50 @@ fn sibling_insertion_and_movement_keep_parent_before_children() {
 }
 
 #[test]
+fn indent_and_unindent_move_exactly_one_level() {
+    let mut app = app(vec![
+        task(1, None, &[], 1), task(2, Some(1), &[], 1),
+        task(3, None, &[], 1), task(4, Some(3), &[], 1),
+    ]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(2));
+
+    key(&mut app, KeyCode::Char('>'));
+    let task3 = app.get_current_project().tasks.iter().find(|t| t.id == 3).unwrap();
+    assert_eq!(task3.child_of_constraint, Some(1));
+    assert_eq!(app.get_task_level(task3), 1);
+    assert_eq!(app.get_current_project().tasks.len(), 4);
+
+    key(&mut app, KeyCode::Char('>'));
+    let task3 = app.get_current_project().tasks.iter().find(|t| t.id == 3).unwrap();
+    assert_eq!(task3.child_of_constraint, Some(2));
+    assert_eq!(app.get_task_level(task3), 2);
+
+    let history_len = app.history.len();
+    key(&mut app, KeyCode::Char('>'));
+    let task3 = app.get_current_project().tasks.iter().find(|t| t.id == 3).unwrap();
+    assert_eq!(task3.child_of_constraint, Some(2));
+    assert_eq!(app.get_task_level(task3), 2);
+    assert_eq!(app.history.len(), history_len);
+
+    key(&mut app, KeyCode::Char('<'));
+    let task3 = app.get_current_project().tasks.iter().find(|t| t.id == 3).unwrap();
+    assert_eq!(task3.child_of_constraint, Some(1));
+    assert_eq!(app.get_task_level(task3), 1);
+
+    key(&mut app, KeyCode::Char('<'));
+    let task3 = app.get_current_project().tasks.iter().find(|t| t.id == 3).unwrap();
+    assert_eq!(task3.child_of_constraint, None);
+    assert_eq!(app.get_task_level(task3), 0);
+
+    let history_len = app.history.len();
+    key(&mut app, KeyCode::Char('<'));
+    let task3 = app.get_current_project().tasks.iter().find(|t| t.id == 3).unwrap();
+    assert_eq!(task3.child_of_constraint, None);
+    assert_eq!(app.history.len(), history_len);
+}
+
+#[test]
 fn unindenting_a_subtree_keeps_remaining_children_with_their_parent() {
     let mut app = app(vec![
         task(1, None, &[], 1), task(2, Some(1), &[], 1),
