@@ -96,11 +96,18 @@ scope.
   The gantt-cli TUI converts its tasks to this crate on every recalculation and
   validates constraint edits atomically against it.
 - `ChildOf` min/max equalities are disjunctive and handled exactly as STN
-  difference-constraint propagation (Bellman-Ford feasibility, earliest
+  difference-constraint propagation (queue-based Bellman-Ford/SPFA shortest
+  paths on the reversed graph, giving both feasibility and the earliest
   projection) plus backtracking search over which child witnesses each
-  parent's min and max, with propagation pruning. Worst case is exponential
-  in the number of parent min/max witnesses; project sizes are expected to be
-  small. Revisit only if size limits become a practical problem.
+  parent's min and max. Search branches are pruned when infeasible or when
+  the monotonically nondecreasing partial solution cannot beat the current
+  lexical best. Worst case is exponential in the number of parent min/max
+  witnesses; project sizes are expected to be small. Revisit only if size
+  limits become a practical problem.
+- `cargo bench -p gantt-scheduling --bench solver` runs Criterion benchmarks
+  for a typical project, a flat dependency chain, and a parent-heavy project.
+  Solver optimizations must preserve exact schedules and errors (guarded by
+  randomized differential tests against a test-only reference implementation).
 
 ### Persistence, migration, and task defaults
 

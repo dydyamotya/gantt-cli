@@ -3,7 +3,7 @@
 ## Build & run
 
 - Single-binary Rust TUI; all gantt-cli production code lives in `src/main.rs`, with unit/regression tests in `src/tests.rs`.
-- Reusable constraint-scheduling library lives in `crates/gantt-scheduling`; run its tests with `cargo test -p gantt-scheduling` or everything with `cargo test --workspace`. See `docs/scheduling-spec.md`.
+- Reusable constraint-scheduling library lives in `crates/gantt-scheduling`; run its tests with `cargo test -p gantt-scheduling` or everything with `cargo test --workspace`. See `docs/scheduling-spec.md`. This crate is WIP: its public API may change freely; update callers and tests as needed.
 - `cargo check` / `cargo build` / `cargo build --release`
 - `cargo test` runs the regression suite; verify UI changes with `cargo check` plus a manual TUI run.
 - **Run against a throwaway data dir** so you don't touch the real database:

@@ -1,19 +1,13 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cmp::Ordering;
+use std::collections::{HashMap, VecDeque};
 
 use chrono::{NaiveDate, TimeDelta};
 
 use crate::{Schedule, ScheduleError, ScheduledTask, Task, TaskId};
 
-/// A difference constraint `x_to - x_from <= weight`.
-///
-/// Node `0` is the fixed reference variable (offset 0 from the project start
-/// floor). Task starts use nodes `1..=n` and ends use nodes `n+1..=2n`.
-#[derive(Clone, Copy, Debug)]
-struct Edge {
-    from: usize,
-    to: usize,
-    weight: i128,
-}
+const INF: i128 = i128::MAX / 4;
+
+type ReversedAdjacency = Vec<Vec<(usize, i128)>>;
 
 /// Validate constraints and compute the earliest feasible schedule at or
 /// after `project_start_date`.
@@ -30,33 +24,42 @@ pub fn solve(tasks: &[Task], project_start_date: NaiveDate) -> Result<Schedule, 
     let n = ordered.len();
     let num_vars = 1 + 2 * n;
 
-    let index: BTreeMap<TaskId, usize> = ordered
+    let index: HashMap<TaskId, usize> = ordered
         .iter()
         .enumerate()
         .map(|(i, task)| (task.id, i))
         .collect();
 
-    let mut base_edges = Vec::new();
+    // Constraints are difference constraints `x_to - x_from <= weight`.
+    // Shortest paths on the reversed graph from node 0 give the componentwise
+    // minimal solution (`value = -distance`), so only reversed adjacency is
+    // needed. Node 0 is the fixed reference variable (offset 0 from the
+    // project start floor); task starts use nodes `1..=n` and ends use nodes
+    // `n+1..=2n`.
+    let mut adjacency: ReversedAdjacency = vec![Vec::new(); num_vars];
+    let mut add_edge = |from: usize, to: usize, weight: i128| {
+        adjacency[to].push((from, weight));
+    };
 
     for (i, task) in ordered.iter().enumerate() {
         let start = start_node(i);
         let end = end_node(i, n);
 
         // Project start floor: start >= 0.
-        base_edges.push(Edge { from: start, to: 0, weight: 0 });
+        add_edge(start, 0, 0);
 
         if let Some(date) = task.start_date_constraint {
             let x = offset_days(project_start_date, date);
             // start <= x and start >= x.
-            base_edges.push(Edge { from: 0, to: start, weight: x });
-            base_edges.push(Edge { from: start, to: 0, weight: -x });
+            add_edge(0, start, x);
+            add_edge(start, 0, -x);
         }
 
         if let Some(date) = task.end_date_constraint {
             let x = offset_days(project_start_date, date);
             // end <= x and end >= x.
-            base_edges.push(Edge { from: 0, to: end, weight: x });
-            base_edges.push(Edge { from: end, to: 0, weight: -x });
+            add_edge(0, end, x);
+            add_edge(end, 0, -x);
         }
 
         if let Some(duration) = task.duration_constraint {
@@ -65,36 +68,35 @@ pub fn solve(tasks: &[Task], project_start_date: NaiveDate) -> Result<Schedule, 
             })? - 1;
             let span = i128::from(span);
             // end - start = span.
-            base_edges.push(Edge { from: start, to: end, weight: span });
-            base_edges.push(Edge { from: end, to: start, weight: -span });
+            add_edge(start, end, span);
+            add_edge(end, start, -span);
         } else {
             // end >= start.
-            base_edges.push(Edge { from: end, to: start, weight: 0 });
+            add_edge(end, start, 0);
         }
 
         for &dependency in &task.depend_on_constraints {
             let dependency_index = index[&dependency];
             // start >= dependency.end + 1
             // <=> dependency.end - start <= -1.
-            base_edges.push(Edge {
-                from: start,
-                to: end_node(dependency_index, n),
-                weight: -1,
-            });
+            add_edge(start, end_node(dependency_index, n), -1);
         }
     }
 
     // Parent -> children, because task order is sorted by TaskId this is
     // deterministic.
-    let mut children_by_parent: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut children_by_parent: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (i, task) in ordered.iter().enumerate() {
         if let Some(parent) = task.child_of_constraint {
             let parent_index = index[&parent];
-            children_by_parent.entry(parent_index).or_default().push(i);
+            children_by_parent[parent_index].push(i);
         }
     }
-
-    let parents: Vec<(usize, Vec<usize>)> = children_by_parent.into_iter().collect();
+    let parents: Vec<(usize, Vec<usize>)> = children_by_parent
+        .into_iter()
+        .enumerate()
+        .filter(|(_, children)| !children.is_empty())
+        .collect();
 
     for (parent_index, children) in &parents {
         let parent_start = start_node(*parent_index);
@@ -103,23 +105,29 @@ pub fn solve(tasks: &[Task], project_start_date: NaiveDate) -> Result<Schedule, 
             let child_start = start_node(child_index);
             let child_end = end_node(child_index, n);
             // parent.start <= child.start.
-            base_edges.push(Edge { from: child_start, to: parent_start, weight: 0 });
+            add_edge(child_start, parent_start, 0);
             // child.end <= parent.end.
-            base_edges.push(Edge { from: parent_end, to: child_end, weight: 0 });
+            add_edge(parent_end, child_end, 0);
         }
-    }
-
-    if !feasible(num_vars, &base_edges) {
-        return Err(ScheduleError::Unsatisfiable);
     }
 
     let mut search = Search {
         n,
         num_vars,
-        parents: &parents,
+        parents,
         best: None,
+        dist: vec![INF; num_vars],
+        in_queue: vec![false; num_vars],
+        path_len: vec![0; num_vars],
+        queue: VecDeque::with_capacity(num_vars),
+        edge_buckets: Vec::new(),
+        adjacency,
     };
-    search.search(0, &mut base_edges);
+
+    if !search.shortest_paths() {
+        return Err(ScheduleError::Unsatisfiable);
+    }
+    search.search(0);
 
     let best = search.best.ok_or(ScheduleError::Unsatisfiable)?;
     let mut scheduled = Vec::with_capacity(n);
@@ -139,12 +147,15 @@ pub fn solve(tasks: &[Task], project_start_date: NaiveDate) -> Result<Schedule, 
 }
 
 fn validate_and_order(tasks: &[Task]) -> Result<Vec<&Task>, ScheduleError> {
-    let mut by_id: BTreeMap<TaskId, &Task> = BTreeMap::new();
-    for task in tasks {
-        if task.duration_constraint.is_some_and(|d| whole_days(d).is_none()) {
+    let mut by_id: HashMap<TaskId, usize> = HashMap::with_capacity(tasks.len());
+    for (i, task) in tasks.iter().enumerate() {
+        if task
+            .duration_constraint
+            .is_some_and(|d| whole_days(d).is_none())
+        {
             return Err(ScheduleError::InvalidDuration { task: task.id });
         }
-        if by_id.insert(task.id, task).is_some() {
+        if by_id.insert(task.id, i).is_some() {
             return Err(ScheduleError::DuplicateTaskId(task.id));
         }
     }
@@ -168,162 +179,198 @@ fn validate_and_order(tasks: &[Task]) -> Result<Vec<&Task>, ScheduleError> {
         }
     }
 
-    check_acyclic(&by_id)?;
-    Ok(by_id.into_values().collect())
-}
-
-fn check_acyclic(tasks: &BTreeMap<TaskId, &Task>) -> Result<(), ScheduleError> {
-    let mut adjacency: BTreeMap<TaskId, BTreeSet<TaskId>> =
-        tasks.keys().map(|&id| (id, BTreeSet::new())).collect();
-    let mut indegree: BTreeMap<TaskId, usize> = tasks.keys().map(|&id| (id, 0)).collect();
-
-    let mut add_edge = |from: TaskId, to: TaskId| {
-        if adjacency.get_mut(&from).unwrap().insert(to) {
-            *indegree.get_mut(&to).unwrap() += 1;
-        }
-    };
-
-    for (&id, task) in tasks {
+    let n = tasks.len();
+    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, task) in tasks.iter().enumerate() {
         // Dependency prerequisite: dependency -> dependent.
         for &dependency in &task.depend_on_constraints {
-            add_edge(dependency, id);
+            adjacency[by_id[&dependency]].push(i);
         }
         // Hierarchy prerequisite: child -> parent.
         if let Some(parent) = task.child_of_constraint {
-            add_edge(id, parent);
+            adjacency[i].push(by_id[&parent]);
+        }
+    }
+    let mut indegree = vec![0usize; n];
+    for targets in &mut adjacency {
+        targets.sort_unstable();
+        targets.dedup();
+        for &target in targets.iter() {
+            indegree[target] += 1;
         }
     }
 
-    let mut queue: VecDeque<TaskId> = tasks
-        .keys()
-        .copied()
-        .filter(|id| indegree[id] == 0)
-        .collect();
+    let mut queue: VecDeque<usize> = VecDeque::with_capacity(n);
+    for (i, &degree) in indegree.iter().enumerate() {
+        if degree == 0 {
+            queue.push_back(i);
+        }
+    }
     let mut visited = 0usize;
-    while let Some(id) = queue.pop_front() {
+    while let Some(i) = queue.pop_front() {
         visited += 1;
-        if let Some(next) = adjacency.get(&id) {
-            for &target in next {
-                let degree = indegree.get_mut(&target).unwrap();
-                *degree -= 1;
-                if *degree == 0 {
-                    queue.push_back(target);
-                }
+        for &target in &adjacency[i] {
+            indegree[target] -= 1;
+            if indegree[target] == 0 {
+                queue.push_back(target);
             }
         }
     }
 
-    if visited == tasks.len() {
-        Ok(())
-    } else {
-        Err(ScheduleError::Cycle)
+    if visited != n {
+        return Err(ScheduleError::Cycle);
     }
+
+    let mut ordered: Vec<&Task> = tasks.iter().collect();
+    ordered.sort_unstable_by_key(|task| task.id);
+    Ok(ordered)
 }
 
-struct Search<'a> {
+struct Search {
     n: usize,
     num_vars: usize,
-    parents: &'a [(usize, Vec<usize>)],
+    parents: Vec<(usize, Vec<usize>)>,
     best: Option<Vec<i128>>,
+    dist: Vec<i128>,
+    in_queue: Vec<bool>,
+    path_len: Vec<usize>,
+    queue: VecDeque<usize>,
+    edge_buckets: Vec<usize>,
+    adjacency: ReversedAdjacency,
 }
 
-impl Search<'_> {
-    fn search(&mut self, parent_pos: usize, edges: &mut Vec<Edge>) {
+impl Search {
+    fn search(&mut self, parent_pos: usize) {
         if parent_pos == self.parents.len() {
-            let candidate = self.minimal_solution(edges);
-            if self.best.as_ref().is_none_or(|best| candidate < *best) {
-                self.best = Some(candidate);
+            match self.compare_current_to_best() {
+                None | Some(Ordering::Less) => self.store_current_best(),
+                Some(Ordering::Equal | Ordering::Greater) => {}
             }
             return;
         }
 
-        let (parent_index, children) = &self.parents[parent_pos];
-        let parent_start = start_node(*parent_index);
-        let parent_end = end_node(*parent_index, self.n);
+        let parent_index = self.parents[parent_pos].0;
+        let children_len = self.parents[parent_pos].1.len();
+        for min_pos in 0..children_len {
+            let min_child = self.parents[parent_pos].1[min_pos];
+            for max_pos in 0..children_len {
+                let max_child = self.parents[parent_pos].1[max_pos];
+                self.push_witness(parent_index, min_child, max_child);
 
-        for &min_child in children {
-            for &max_child in children {
-                let mark = edges.len();
-                // child.start <= parent.start (base has parent.start <= child.start).
-                edges.push(Edge {
-                    from: parent_start,
-                    to: start_node(min_child),
-                    weight: 0,
-                });
-                // parent.end <= child.end (base has child.end <= parent.end).
-                edges.push(Edge {
-                    from: end_node(max_child, self.n),
-                    to: parent_end,
-                    weight: 0,
-                });
-
-                if feasible(self.num_vars, edges) {
-                    self.search(parent_pos + 1, edges);
+                if self.shortest_paths() {
+                    // Deeper constraints can only increase the componentwise
+                    // minimal solution, so a partial solution at or above the
+                    // best complete solution cannot improve it.
+                    let can_improve = match self.compare_current_to_best() {
+                        None | Some(Ordering::Less) => true,
+                        Some(Ordering::Equal | Ordering::Greater) => false,
+                    };
+                    if can_improve {
+                        self.search(parent_pos + 1);
+                    }
                 }
-                edges.truncate(mark);
+
+                self.pop_witness();
             }
         }
     }
 
-    /// Componentwise minimal solution for the current fixed constraint system.
-    ///
-    /// The value of variable `i` is `-shortest_path(i -> reference)`, computed
-    /// by Bellman-Ford from the reference on the reversed graph. Returned as
-    /// starts for all tasks (sorted by TaskId) followed by all ends.
-    fn minimal_solution(&self, edges: &[Edge]) -> Vec<i128> {
-        let mut dist = vec![i128::MAX / 4; self.num_vars];
-        dist[0] = 0;
+    fn push_witness(&mut self, parent_index: usize, min_child: usize, max_child: usize) {
+        let parent_start = start_node(parent_index);
+        let parent_end = end_node(parent_index, self.n);
+        let min_child_start = start_node(min_child);
+        let max_child_end = end_node(max_child, self.n);
 
-        for _ in 0..self.num_vars.saturating_sub(1) {
-            let mut changed = false;
-            for edge in edges {
-                // Reversed edge: edge.to -> edge.from.
-                if dist[edge.to] == i128::MAX / 4 {
-                    continue;
-                }
-                let candidate = dist[edge.to] + edge.weight;
-                if candidate < dist[edge.from] {
-                    dist[edge.from] = candidate;
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
+        // child.start <= parent.start (base has parent.start <= child.start).
+        self.add_edge(parent_start, min_child_start, 0);
+        // parent.end <= child.end (base has child.end <= parent.end).
+        self.add_edge(max_child_end, parent_end, 0);
+    }
+
+    fn pop_witness(&mut self) {
+        for _ in 0..2 {
+            if let Some(bucket) = self.edge_buckets.pop() {
+                self.adjacency[bucket].pop();
             }
         }
+    }
 
+    fn add_edge(&mut self, from: usize, to: usize, weight: i128) {
+        self.adjacency[to].push((from, weight));
+        self.edge_buckets.push(to);
+    }
+
+    /// Shortest paths from node 0 on the reversed graph, or `false` when a
+    /// negative cycle is reachable (all nodes are reachable from 0 via floors).
+    fn shortest_paths(&mut self) -> bool {
+        let n = self.num_vars;
+        self.dist.fill(INF);
+        self.in_queue.fill(false);
+        self.path_len.fill(0);
+        self.queue.clear();
+
+        self.dist[0] = 0;
+        self.queue.push_back(0);
+        self.in_queue[0] = true;
+
+        while let Some(u) = self.queue.pop_front() {
+            self.in_queue[u] = false;
+            let distance_u = self.dist[u];
+            let path_len_u = self.path_len[u];
+
+            for &(v, weight) in &self.adjacency[u] {
+                let candidate = distance_u + weight;
+                if candidate < self.dist[v] {
+                    self.dist[v] = candidate;
+                    let path_len_v = path_len_u + 1;
+                    self.path_len[v] = path_len_v;
+                    if path_len_v >= n {
+                        return false;
+                    }
+                    if !self.in_queue[v] {
+                        self.in_queue[v] = true;
+                        match self.queue.front() {
+                            Some(&front) if candidate < self.dist[front] => {
+                                self.queue.push_front(v);
+                            }
+                            _ => self.queue.push_back(v),
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn compare_current_to_best(&self) -> Option<Ordering> {
+        let best = self.best.as_ref()?;
+        for i in 0..self.n {
+            let value = -self.dist[start_node(i)];
+            match value.cmp(&best[i]) {
+                Ordering::Equal => {}
+                ordering => return Some(ordering),
+            }
+        }
+        for i in 0..self.n {
+            let value = -self.dist[end_node(i, self.n)];
+            match value.cmp(&best[self.n + i]) {
+                Ordering::Equal => {}
+                ordering => return Some(ordering),
+            }
+        }
+        Some(Ordering::Equal)
+    }
+
+    fn store_current_best(&mut self) {
         let mut values = Vec::with_capacity(2 * self.n);
         for i in 0..self.n {
-            values.push(-dist[start_node(i)]);
+            values.push(-self.dist[start_node(i)]);
         }
         for i in 0..self.n {
-            values.push(-dist[end_node(i, self.n)]);
+            values.push(-self.dist[end_node(i, self.n)]);
         }
-        values
+        self.best = Some(values);
     }
-}
-
-/// Difference-constraint feasibility via negative-cycle detection.
-fn feasible(num_vars: usize, edges: &[Edge]) -> bool {
-    let mut dist = vec![0i128; num_vars];
-
-    for iteration in 0..num_vars {
-        let mut changed = false;
-        for edge in edges {
-            let candidate = dist[edge.from] + edge.weight;
-            if candidate < dist[edge.to] {
-                dist[edge.to] = candidate;
-                changed = true;
-                if iteration == num_vars - 1 {
-                    return false;
-                }
-            }
-        }
-        if !changed {
-            return true;
-        }
-    }
-    true
 }
 
 fn start_node(index: usize) -> usize {
@@ -351,5 +398,129 @@ fn whole_days(duration: TimeDelta) -> Option<i64> {
         Some(days)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use chrono::{NaiveDate, TimeDelta};
+
+    use crate::{reference, solve, Task, TaskId};
+
+    fn day(offset: i64) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap() + TimeDelta::days(offset)
+    }
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0
+        }
+
+        fn range(&mut self, upper: u64) -> u64 {
+            self.next() % upper
+        }
+    }
+
+    #[test]
+    fn matches_reference_on_random_projects() {
+        let mut rng = Rng(0x5eed_cafe_f00d_beef);
+        for _ in 0..10_000 {
+            let n = rng.range(8) as usize;
+            let ids: Vec<TaskId> = (0..n)
+                .map(|_| TaskId(rng.range(12) as usize))
+                .collect();
+            let mut tasks: Vec<Task> = Vec::with_capacity(n);
+            let mut used_ids = Vec::new();
+            for &id in &ids {
+                // Sometimes generate duplicate IDs.
+                if used_ids.contains(&id) && rng.range(4) != 0 {
+                    continue;
+                }
+                used_ids.push(id);
+                let mut task = Task::new(id);
+                let day_range = |rng: &mut Rng| day(rng.range(16) as i64 - 3);
+                if rng.range(4) == 0 {
+                    task.start_date_constraint = Some(day_range(&mut rng));
+                }
+                if rng.range(4) == 0 {
+                    task.end_date_constraint = Some(day_range(&mut rng));
+                }
+                if rng.range(2) == 0 {
+                    let days = match rng.range(20) {
+                        0 => 0,
+                        1 => -1,
+                        2 => 3,
+                        _ => rng.range(6) as i64 + 1,
+                    };
+                    task.duration_constraint = Some(TimeDelta::days(days));
+                }
+                if rng.range(5) == 0 {
+                    let target = if !tasks.is_empty() && rng.range(3) != 0 {
+                        let t = &tasks[rng.range(tasks.len() as u64) as usize];
+                        t.id
+                    } else {
+                        id
+                    };
+                    task.child_of_constraint = Some(target);
+                }
+                if !tasks.is_empty() && rng.range(2) == 0 {
+                    for _ in 0..rng.range(3) {
+                        let t = &tasks[rng.range(tasks.len() as u64) as usize];
+                        task.depend_on_constraints.insert(t.id);
+                    }
+                }
+                if rng.range(30) == 0 {
+                    task.depend_on_constraints = BTreeSet::from([TaskId(50)]);
+                }
+                tasks.push(task);
+            }
+            let start = day(0);
+            let expected = reference::solve(&tasks, start);
+            let actual = solve(&tasks, start);
+            assert_eq!(actual, expected, "tasks: {tasks:?}");
+        }
+    }
+
+    #[test]
+    fn matches_reference_with_multiple_parent_witnesses() {
+        let mut tasks: Vec<Task> = (1..=12)
+            .map(|id| {
+                let mut task = Task::new(TaskId(id));
+                if id <= 9 {
+                    task.duration_constraint = Some(TimeDelta::days((id % 3) as i64 + 1));
+                }
+                if id == 10 {
+                    task.start_date_constraint = Some(day(4));
+                }
+                if id == 11 {
+                    task.end_date_constraint = Some(day(15));
+                }
+                if id == 12 {
+                    task.duration_constraint = Some(TimeDelta::days(20));
+                }
+                task
+            })
+            .collect();
+        for group in 0..3 {
+            let parent = 10 + group;
+            for child in group * 3 + 1..=group * 3 + 3 {
+                tasks[child - 1].child_of_constraint = Some(TaskId(parent));
+            }
+        }
+        for id in [2usize, 3, 5, 6, 8, 9] {
+            tasks[id - 1].depend_on_constraints.insert(TaskId(id - 1));
+        }
+        tasks[11].depend_on_constraints.insert(TaskId(9));
+
+        let start = day(0);
+        assert_eq!(solve(&tasks, start), reference::solve(&tasks, start));
     }
 }

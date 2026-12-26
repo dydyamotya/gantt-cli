@@ -30,6 +30,8 @@
 
 mod error;
 mod model;
+#[cfg(test)]
+mod reference;
 mod solver;
 
 pub use chrono::{NaiveDate, TimeDelta};
