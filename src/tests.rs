@@ -493,6 +493,81 @@ fn child_outline_ids_remain_unique_after_twenty_six_siblings() {
 }
 
 #[test]
+fn progress_digit_keys_set_progress_only_on_focused_progress_cell() {
+    let mut app = app(vec![task(1, None, &[], 2)]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Progress;
+    app.history.clear();
+    app.redo_history.clear();
+    app.is_dirty = false;
+
+    key(&mut app, KeyCode::Char('0'));
+    assert_eq!(app.get_current_project().tasks[0].progress, 0);
+    assert!(app.history.is_empty());
+    assert!(!app.is_dirty);
+
+    for (digit, expected) in [('1', 10), ('2', 20), ('3', 30), ('4', 40), ('5', 50), ('6', 60), ('7', 70), ('8', 80), ('9', 90)] {
+        key(&mut app, KeyCode::Char(digit));
+        assert_eq!(app.get_current_project().tasks[0].progress, expected);
+    }
+
+    app.selected_task_field = TaskField::Name;
+    key(&mut app, KeyCode::Char('1'));
+    assert_eq!(app.get_current_project().tasks[0].progress, 90);
+
+    app.selected_task_field = TaskField::Progress;
+    app.focus_area = FocusArea::Project(ProjectField::Name);
+    key(&mut app, KeyCode::Char('1'));
+    assert_eq!(app.get_current_project().tasks[0].progress, 90);
+
+    app.focus_area = FocusArea::Tasks;
+    key(&mut app, KeyCode::Char('o'));
+    assert!(app.task_modal_open);
+    app.task_modal_field = TaskField::Progress;
+    key(&mut app, KeyCode::Char('1'));
+    assert_eq!(app.get_current_project().tasks[0].progress, 90);
+    assert_eq!(app.input_mode, InputMode::Normal);
+    key(&mut app, KeyCode::Esc);
+
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.input_mode, InputMode::Editing);
+    assert_eq!(app.input_buffer, "90");
+    key(&mut app, KeyCode::Char('1'));
+    assert_eq!(app.input_buffer, "901");
+    assert_eq!(app.get_current_project().tasks[0].progress, 90);
+    key(&mut app, KeyCode::Esc);
+}
+
+#[test]
+fn progress_digit_shortcut_is_undoable_and_same_value_is_a_noop() {
+    let mut app = app(vec![task(1, None, &[], 2)]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Progress;
+    app.history.clear();
+    app.redo_history.clear();
+    app.is_dirty = false;
+
+    key(&mut app, KeyCode::Char('4'));
+    assert_eq!(app.get_current_project().tasks[0].progress, 40);
+    assert_eq!(app.history.len(), 1);
+    assert!(app.is_dirty);
+
+    key(&mut app, KeyCode::Char('4'));
+    assert_eq!(app.history.len(), 1);
+
+    key(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.get_current_project().tasks[0].progress, 0);
+    assert_eq!(app.redo_history.len(), 1);
+
+    key(&mut app, KeyCode::Char('6'));
+    assert_eq!(app.get_current_project().tasks[0].progress, 60);
+    assert_eq!(app.history.len(), 1);
+    assert!(app.redo_history.is_empty());
+}
+
+#[test]
 fn large_progress_is_clamped_before_narrowing_to_u8() {
     for value in ["101", "255", "256", "100000", "18446744073709551615"] {
         assert_eq!(parse_progress_input(value), Some(100));

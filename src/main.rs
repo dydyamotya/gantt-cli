@@ -2422,6 +2422,9 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 }
             }
         },
+        KeyCode::Char(c) if c.is_ascii_digit() && key.modifiers == KeyModifiers::NONE => {
+            set_progress_from_digit(app, c);
+        }
         KeyCode::Char('s') => {
             if app.add_new_subtask() {
                 load_buffer_for_editing(app);
@@ -3525,6 +3528,24 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
                 FieldSaveResult::Changed
             }
         }
+    }
+}
+
+fn set_progress_from_digit(app: &mut App, digit: char) {
+    if app.focus_area != FocusArea::Tasks || app.selected_task_field != TaskField::Progress {
+        return;
+    }
+    let Some(index) = app.table_state.selected() else { return; };
+    let Some(current_progress) = app.get_current_project().tasks.get(index).map(|task| task.progress) else {
+        return;
+    };
+    let progress = (digit as u8 - b'0') * 10;
+    if current_progress == progress {
+        return;
+    }
+    app.save_state_for_undo();
+    if let Some(task) = app.get_current_project_mut().tasks.get_mut(index) {
+        task.progress = progress;
     }
 }
 
@@ -4707,6 +4728,7 @@ fn help_content(palette: Palette) -> Vec<Line<'static>> {
         Line::from("  s                Add subtask"),
         Line::from("  D                Delete task"),
         Line::from("  Enter            Edit selected field"),
+        Line::from("  0-9              Set progress (0-90%) when Progress cell focused"),
         Line::from("  o                Open task modal (edit all task fields)"),
         Line::from("  > / <            Indent/unindent task"),
         Line::from("  K/J              Move task up/down"),

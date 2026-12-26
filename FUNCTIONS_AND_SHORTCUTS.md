@@ -84,6 +84,7 @@ modal and returns to the same field when committed or cancelled.
 | `D` | Delete the selected task |
 | `Delete` | Clear the constraint in the selected task-table cell (Start Date pin, End Date pin, Duration pin, or all Dependencies); displays `No constraint to clear.` if the cell has no constraint |
 | `Enter` | Edit the selected field of the selected task |
+| `0`–`9` | When the Progress cell is focused in normal mode, immediately set progress to `digit × 10%` (`0`→0%, `1`→10%, …, `9`→90%); 100% remains available via `Enter` and entering `100` |
 | `o` | Open the Task Modal for the selected task (only when the task table is focused) |
 | `>` | Indent the task by one level — makes it a child of its previous sibling |
 | `<` | Unindent the task by one level — promotes it to its parent's level |
@@ -93,7 +94,7 @@ modal and returns to the same field when committed or cancelled.
 While editing a field:
 - **Name / Assigned To**: free text.
 - **Duration**: a number of days, or a number with a `w`/`m`/`y` suffix (weeks/months/years), e.g. `2w` → 14 days. This pins the task's duration constraint; empty clears the pin.
-- **Progress**: 0–100 (values above 100 are clamped).
+- **Progress**: 0–100 (values above 100 are clamped). When the Progress cell is focused in normal mode, pressing `0`–`9` immediately sets progress to `digit × 10%` (0%–90%); unchanged values are ignored, and 100% remains available by pressing `Enter` and entering `100`.
 - **Dependencies**: comma-separated task IDs (the short outline IDs shown in the table, e.g. `1a`, `2`). Dependency constraints are cumulative and do not clear a start-date pin; empty clears all dependencies. Invalid IDs are dropped with a status-bar warning.
 - **Start Date**: pressing `Enter` opens the Date Picker; `i`/`Tab` in the picker switches to the configured `date_format` (default `%m/%d/%Y`, i.e. `mm/dd/yyyy`) or the literal word `today` (case-insensitive). Sets an exact start-date constraint on any task (including parents); empty clears the pin.
 - **End Date**: the Date Picker, or its raw text mode with the configured `date_format` or `today`. Sets an exact end-date constraint on any task; empty clears the pin.
