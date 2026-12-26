@@ -62,11 +62,14 @@ scope.
   acyclic.
 - Any insertion/update that creates a cycle in the combined graph is rejected
   with a message; the previous state is preserved.
-- Every edit is atomic: remove-old/add-new is validated against the whole
-  project before commit (including start/end/duration pins, dependencies,
-  and parent). If the resulting system is infeasible, the old value remains
-  and the user gets a message. Clearing a constraint is always accepted for
-  that edit and changes only the projection.
+- Every edit — field edits and structural mutations (creating, deleting,
+  moving, indenting, or unindenting tasks) — is atomic: the candidate
+  project (including start/end/duration pins, dependencies, parent links,
+  and renumbered task IDs) is validated against the whole project before
+  commit. If the resulting system is infeasible, the previous state, dates,
+  history, selection, and dirty flag remain and the user gets a message.
+  Clearing a constraint is always accepted for that edit and changes only
+  the projection.
 - Feasibility is global: a new constraint is accepted iff the system has a
   solution, even if unpinned dates/durations of other tasks must move.
 - Constraint references use `TaskId`; any operation that renumbers task IDs
@@ -112,12 +115,16 @@ scope.
 - Old files that become infeasible under the stricter semantics (for example
   a parent whose stored dependency was not reflected in its children's dates)
   are rejected on load, consistent with current invalid-file handling.
-- Newly created task: `duration_constraint = Some(1 day)`, no start pin for a
-  new top-level task. New sibling also pins start to the parent's current
-  projected start (preserving today's alignment behavior).
+- Newly created tasks leave `duration_constraint` and start date unpinned:
+  their dates and duration are derived, and becoming a parent never adds a
+  pin to the task. Existing pins on a task are retained when it becomes a
+  parent. A new sole child of a parent with a pinned duration/end stretches
+  to fill that span instead of contradicting the parent pin.
 
 ## Deferred
 
 - More constraint kinds or bounds/lags (only exact pins and start-to-finish
   dependencies are in scope).
-- UI presentation of constraint status or richer feasibility-error detail.
+- Full solver-level minimal conflict proofs beyond naming individual
+  conflicting constraints (the UI isolates single-constraint conflicts by
+  re-solving without each candidate constraint).

@@ -58,7 +58,7 @@ impl Task {
             progress: 0,
             start_date_constraint: None,
             end_date_constraint: None,
-            duration_constraint: Duration::try_days(1),
+            duration_constraint: None,
             child_of_constraint: None,
             depend_on_constraints: BTreeSet::new(),
             link: None,
@@ -1094,131 +1094,107 @@ impl App {
         &mut self.all_projects.projects[self.current_project_index]
     }
 
-    fn add_task(&mut self, mut task: Task) -> usize {
-        self.save_state_for_undo();
-        let next_id = self.next_task_id;
-        task.id = next_id;
-
-        let selected_index = self.table_state.selected(); // Get selected_index before mutable borrow
-        let current_project = self.get_current_project_mut();
-        let new_task_index;
-
-        if let Some(idx) = selected_index {
-            current_project.tasks.insert(idx + 1, task);
-            new_task_index = idx + 1;
-        } else {
-            current_project.tasks.push(task);
-            new_task_index = current_project.tasks.len() - 1;
+    fn apply_project_candidate(&mut self, mut candidate: ProjectData) -> bool {
+        if let Err(error) = compute_dates_for_project(&mut candidate) {
+            self.show_error(constraint_rejection_message(&candidate, error));
+            return false;
         }
-        // next_task_id is updated in recalculate_schedule
-        self.remap_ids_and_dependencies();
-        new_task_index
+        self.save_state_for_undo();
+        self.all_projects.projects[self.current_project_index] = candidate;
+        true
     }
 
     fn delete_selected_task(&mut self) {
         if let FocusArea::Tasks = self.focus_area {
             if let Some(selected_index) = self.table_state.selected() {
-                self.save_state_for_undo();
-                let mut new_selected_index = None;
-                let mut new_focus_area = self.focus_area;
-
-                { 
-                    let current_project = self.get_current_project_mut();
-                    if selected_index < current_project.tasks.len() {
-                        current_project.tasks.remove(selected_index);
-                        if selected_index > 0 && current_project.tasks.len() > 0 && selected_index >= current_project.tasks.len() {
-                            new_selected_index = Some(current_project.tasks.len() - 1);
-                        } else if current_project.tasks.is_empty() {
-                            new_selected_index = None;
-                            new_focus_area = FocusArea::Project(ProjectField::EndDate);
-                        } else if selected_index < current_project.tasks.len() {
-                            new_selected_index = Some(selected_index);
-                        } else if current_project.tasks.len() > 0 {
-                            new_selected_index = Some(current_project.tasks.len() - 1);
-                        }
-                    }
-                } 
-
+                if selected_index >= self.get_current_project().tasks.len() { return; }
+                let mut candidate = self.get_current_project().clone();
+                candidate.tasks.remove(selected_index);
+                renumber_tasks(&mut candidate);
+                if !self.apply_project_candidate(candidate) { return; }
+                let new_len = self.get_current_project().tasks.len();
+                let (new_selected_index, new_focus_area) = if new_len == 0 {
+                    (None, FocusArea::Project(ProjectField::EndDate))
+                } else {
+                    (Some(selected_index.min(new_len - 1)), self.focus_area)
+                };
                 if let Some(idx) = new_selected_index {
                     self.table_state.select(Some(idx));
                 } else {
                     self.table_state.select(None);
                 }
                 self.focus_area = new_focus_area;
-                self.remap_ids_and_dependencies();
+                self.recalculate_schedule();
             }
         }
     }
 
     fn move_task_up(&mut self) {
         if let Some(selected_index) = self.table_state.selected() {
-            let tasks = &self.get_current_project().tasks;
-            if selected_index == 0 || selected_index >= tasks.len() { return; }
+            let (my_family_range, target_index) = {
+                let tasks = &self.get_current_project().tasks;
+                if selected_index == 0 || selected_index >= tasks.len() { return; }
 
-            let my_family_range = self.get_contiguous_family_range(selected_index);
-            let my_level = self.get_task_level(&tasks[selected_index]);
-            
-            let mut target_index = my_family_range.start - 1;
-            while target_index > 0 && self.get_task_level(&tasks[target_index]) > my_level {
-                target_index -= 1;
-            }
+                let my_family_range = self.get_contiguous_family_range(selected_index);
+                let my_level = self.get_task_level(&tasks[selected_index]);
 
-            if self.get_task_level(&tasks[target_index]) < my_level {
-                return; // Cannot move above parent
-            }
-            
-            self.save_state_for_undo();
-            
-            let tasks_to_move: Vec<_> = self.get_current_project_mut().tasks.drain(my_family_range.clone()).collect();
-            
+                let mut target_index = my_family_range.start - 1;
+                while target_index > 0 && self.get_task_level(&tasks[target_index]) > my_level {
+                    target_index -= 1;
+                }
+                if self.get_task_level(&tasks[target_index]) < my_level {
+                    return; // Cannot move above parent
+                }
+                (my_family_range, target_index)
+            };
+
             let new_insert_index = target_index;
-            self.get_current_project_mut().tasks.splice(new_insert_index..new_insert_index, tasks_to_move);
-            
+            let mut candidate = self.get_current_project().clone();
+            let tasks_to_move: Vec<_> = candidate.tasks.drain(my_family_range).collect();
+            candidate.tasks.splice(new_insert_index..new_insert_index, tasks_to_move);
+            renumber_tasks(&mut candidate);
+            if !self.apply_project_candidate(candidate) { return; }
             self.table_state.select(Some(new_insert_index));
-            self.remap_ids_and_dependencies();
+            self.recalculate_schedule();
         }
     }
 
     fn move_task_down(&mut self) {
         if let Some(selected_index) = self.table_state.selected() {
-            let tasks = &self.get_current_project().tasks;
-            let tasks_len = tasks.len();
-            if selected_index >= tasks_len { return; }
+            let (my_family_range, target_index) = {
+                let tasks = &self.get_current_project().tasks;
+                let tasks_len = tasks.len();
+                if selected_index >= tasks_len { return; }
 
-            let my_family_range = self.get_contiguous_family_range(selected_index);
-            let my_level = self.get_task_level(&tasks[selected_index]);
+                let my_family_range = self.get_contiguous_family_range(selected_index);
+                let my_level = self.get_task_level(&tasks[selected_index]);
 
-            let target_index = my_family_range.end;
-            if target_index >= tasks_len { return; }
-
-            if self.get_task_level(&tasks[target_index]) < my_level {
-                return; // Cannot move below parent's children
-            }
+                let target_index = my_family_range.end;
+                if target_index >= tasks_len { return; }
+                if self.get_task_level(&tasks[target_index]) < my_level {
+                    return; // Cannot move below parent's children
+                }
+                (my_family_range, target_index)
+            };
 
             let target_family_range = self.get_contiguous_family_range(target_index);
-
-            self.save_state_for_undo();
-
-            let tasks_to_move: Vec<_> = self.get_current_project_mut().tasks.drain(my_family_range.clone()).collect();
-            
             let new_insert_index = target_family_range.end - my_family_range.len();
-
-            self.get_current_project_mut().tasks.splice(new_insert_index..new_insert_index, tasks_to_move);
-            
+            let mut candidate = self.get_current_project().clone();
+            let tasks_to_move: Vec<_> = candidate.tasks.drain(my_family_range).collect();
+            candidate.tasks.splice(new_insert_index..new_insert_index, tasks_to_move);
+            renumber_tasks(&mut candidate);
+            if !self.apply_project_candidate(candidate) { return; }
             self.table_state.select(Some(new_insert_index));
-            self.remap_ids_and_dependencies();
+            self.recalculate_schedule();
         }
-    }
-
-    fn remap_ids_and_dependencies(&mut self) {
-        renumber_tasks(self.get_current_project_mut());
-        self.recalculate_schedule();
     }
 
     fn recalculate_schedule(&mut self) {
         self.next_task_id = self.get_current_project().tasks.iter().map(|t| t.id).max().unwrap_or(0).saturating_add(1);
-        if let Err(error) = compute_dates_for_project(self.get_current_project_mut()) {
-            self.show_error(format!("Some tasks could not be scheduled: {}.", error));
+        let error = compute_dates_for_project(self.get_current_project_mut()).err();
+        if let Some(error) = error {
+            let detail = schedule_error_detail(self.get_current_project(), error);
+            self.show_error(format!("Some tasks could not be scheduled: {}.", detail));
         }
         self.normalize_selection();
     }
@@ -1592,19 +1568,7 @@ impl App {
     }
 
     fn get_task_level(&self, task: &Task) -> u32 {
-        let mut level = 0;
-        let mut current_parent_id = task.child_of_constraint;
-        let tasks = &self.get_current_project().tasks;
-
-        while let Some(parent_id) = current_parent_id {
-            level += 1;
-            if let Some(parent_task) = tasks.iter().find(|t| t.id == parent_id) {
-                current_parent_id = parent_task.child_of_constraint;
-            } else {
-                break; // Parent task not found, break the loop
-            }
-        }
-        level
+        task_level_for_project(self.get_current_project(), task)
     }
 
     fn indent_task(&mut self) {
@@ -1623,12 +1587,7 @@ impl App {
             let mut candidate = self.get_current_project().clone();
             candidate.tasks[selected_index].child_of_constraint = Some(previous_sibling_id);
             reorder_task_tree(&mut candidate);
-            if let Err(error) = compute_dates_for_project(&mut candidate) {
-                self.show_error(constraint_rejection_message(error));
-                return;
-            }
-            self.save_state_for_undo();
-            self.all_projects.projects[self.current_project_index] = candidate;
+            if !self.apply_project_candidate(candidate) { return; }
             self.table_state.select(self.get_current_project().tasks.iter().position(|t| t.id == task_id));
             self.recalculate_schedule();
         }
@@ -1650,101 +1609,82 @@ impl App {
             let mut candidate = current_project.clone();
             candidate.tasks[selected_index].child_of_constraint = parent_task_parent_id;
             reorder_task_tree(&mut candidate);
-            if let Err(error) = compute_dates_for_project(&mut candidate) {
-                self.show_error(constraint_rejection_message(error));
-                return;
-            }
-            self.save_state_for_undo();
-            self.all_projects.projects[self.current_project_index] = candidate;
+            if !self.apply_project_candidate(candidate) { return; }
             self.table_state.select(self.get_current_project().tasks.iter().position(|t| t.id == task_id));
             self.recalculate_schedule();
         }
     }
 
-    fn add_new_top_level_task(&mut self) {
-        self.save_state_for_undo();
+    fn add_new_top_level_task(&mut self) -> bool {
+        let mut candidate = self.get_current_project().clone();
         let new_task = Task::new_blank(self.next_task_id, "New Task", "Unassigned");
+        candidate.tasks.push(new_task); // Add to the end of the list
+        let new_task_index = candidate.tasks.len() - 1;
+        renumber_tasks(&mut candidate);
 
-        let current_project = self.get_current_project_mut();
-        current_project.tasks.push(new_task); // Add to the end of the list
-        let new_task_index = current_project.tasks.len() - 1;
-
-        self.remap_ids_and_dependencies();
+        if !self.apply_project_candidate(candidate) { return false; }
+        self.recalculate_schedule();
         self.table_state.select(Some(new_task_index));
         self.focus_area = FocusArea::Tasks;
         self.selected_task_field = TaskField::Name;
         self.input_mode = InputMode::Editing;
         self.status_message = "Added new top-level task.".to_string();
-        // load_buffer_for_editing(self); // Handled by handle_normal_mode context
+        true
     }
 
-    fn add_new_sibling_task(&mut self) {
-        self.save_state_for_undo();
-        
-        let (parent_id_for_new_task, insert_index, parent_start_date) = if let Some(selected_index) = self.table_state.selected() {
-            let selected_task = &self.get_current_project().tasks[selected_index];
-            let parent_start = if let Some(p_id) = selected_task.child_of_constraint {
-                self.get_current_project().tasks.iter().find(|t| t.id == p_id).and_then(|t| t.start_date)
+    fn add_new_sibling_task(&mut self) -> bool {
+        let (parent_id_for_new_task, insert_index) = if let Some(selected_index) = self.table_state.selected() {
+            if let Some(selected_task) = self.get_current_project().tasks.get(selected_index) {
+                let insert_index = self.get_contiguous_family_range(selected_index).end;
+                (selected_task.child_of_constraint, insert_index)
             } else {
-                None // No parent, so no default start date from parent
-            };
-            (selected_task.child_of_constraint, self.get_contiguous_family_range(selected_index).end, parent_start)
+                (None, self.get_current_project().tasks.len())
+            }
         } else {
             // If nothing is selected, add a top-level task at the end
-            (None, self.get_current_project().tasks.len(), None)
+            (None, self.get_current_project().tasks.len())
         };
 
         let mut new_task = Task::new_blank(self.next_task_id, "New Task", "Unassigned");
         new_task.child_of_constraint = parent_id_for_new_task;
-        new_task.start_date_constraint = parent_start_date;
 
-        let current_project = self.get_current_project_mut();
-        current_project.tasks.insert(insert_index, new_task);
-        
-        self.remap_ids_and_dependencies();
+        let mut candidate = self.get_current_project().clone();
+        candidate.tasks.insert(insert_index, new_task);
+        renumber_tasks(&mut candidate);
+
+        if !self.apply_project_candidate(candidate) { return false; }
+        self.recalculate_schedule();
         self.table_state.select(Some(insert_index));
         self.focus_area = FocusArea::Tasks;
         self.selected_task_field = TaskField::Name;
         self.input_mode = InputMode::Editing;
         self.status_message = "Added new sibling task.".to_string();
+        true
+    }
+
+    fn add_new_subtask(&mut self) -> bool {
+        let Some(selected_index) = self.table_state.selected() else { return false; };
+        let Some(parent_task) = self.get_current_project().tasks.get(selected_index) else { return false; };
+        let parent_id = parent_task.id;
+        let mut new_task = Task::new_blank(0, "New Sub-task", "Unassigned");
+        new_task.child_of_constraint = Some(parent_id);
+
+        let mut candidate = self.get_current_project().clone();
+        let new_task_index = selected_index + 1;
+        candidate.tasks.insert(new_task_index, new_task);
+        renumber_tasks(&mut candidate);
+
+        if !self.apply_project_candidate(candidate) { return false; }
+        self.recalculate_schedule();
+        self.table_state.select(Some(new_task_index));
+        self.focus_area = FocusArea::Tasks;
+        self.selected_task_field = TaskField::Name;
+        self.input_mode = InputMode::Editing;
+        true
     }
 
     fn generate_task_display_ids(&self) -> HashMap<u32, String> {
-        let tasks = &self.get_current_project().tasks;
-        let mut task_display_ids: HashMap<u32, String> = HashMap::new();
-
-        for (i, task) in tasks.iter().enumerate() {
-            let level = self.get_task_level(task);
-            if let Some(parent_id) = task.child_of_constraint {
-                if let Some(parent_display_id) = task_display_ids.get(&parent_id) {
-                    // Find how many siblings with a smaller index this task has.
-                    let siblings_before = tasks.iter().take(i)
-                        .filter(|t| t.child_of_constraint == Some(parent_id))
-                        .count();
-                    
-                    let part = if level % 2 == 1 {
-                        // Level 1, 3, 5... use letters
-                        alphabetic_id(siblings_before)
-                    } else {
-                        // Level 2, 4, 6... use numbers
-                        (siblings_before + 1).to_string()
-                    };
-                    
-                    let display_id = format!("{}{}", parent_display_id, part);
-                    task_display_ids.insert(task.id, display_id);
-                } else {
-                    // Parent appears after child in the list or is an orphan
-                    task_display_ids.insert(task.id, "?".to_string());
-                }
-            } else {
-                // Top-level task.
-                let top_level_before = tasks.iter().take(i)
-                    .filter(|t| t.child_of_constraint.is_none())
-                    .count();
-                task_display_ids.insert(task.id, (top_level_before + 1).to_string());
-            }
-        }
-        task_display_ids
+        task_display_ids_for_project(self.get_current_project())
     }
 
     fn get_contiguous_family_range(&self, start_index: usize) -> std::ops::Range<usize> {
@@ -1858,6 +1798,59 @@ fn renumber_tasks(project: &mut ProjectData) {
     }
 }
 
+fn task_level_for_project(project: &ProjectData, task: &Task) -> u32 {
+    let mut level = 0;
+    let mut current_parent_id = task.child_of_constraint;
+
+    while let Some(parent_id) = current_parent_id {
+        level += 1;
+        if let Some(parent_task) = project.tasks.iter().find(|t| t.id == parent_id) {
+            current_parent_id = parent_task.child_of_constraint;
+        } else {
+            break; // Parent task not found, break the loop
+        }
+    }
+    level
+}
+
+fn task_display_ids_for_project(project: &ProjectData) -> HashMap<u32, String> {
+    let tasks = &project.tasks;
+    let mut task_display_ids: HashMap<u32, String> = HashMap::new();
+
+    for (i, task) in tasks.iter().enumerate() {
+        let level = task_level_for_project(project, task);
+        if let Some(parent_id) = task.child_of_constraint {
+            if let Some(parent_display_id) = task_display_ids.get(&parent_id) {
+                // Find how many siblings with a smaller index this task has.
+                let siblings_before = tasks.iter().take(i)
+                    .filter(|t| t.child_of_constraint == Some(parent_id))
+                    .count();
+
+                let part = if level % 2 == 1 {
+                    // Level 1, 3, 5... use letters
+                    alphabetic_id(siblings_before)
+                } else {
+                    // Level 2, 4, 6... use numbers
+                    (siblings_before + 1).to_string()
+                };
+
+                let display_id = format!("{}{}", parent_display_id, part);
+                task_display_ids.insert(task.id, display_id);
+            } else {
+                // Parent appears after child in the list or is an orphan
+                task_display_ids.insert(task.id, "?".to_string());
+            }
+        } else {
+            // Top-level task.
+            let top_level_before = tasks.iter().take(i)
+                .filter(|t| t.child_of_constraint.is_none())
+                .count();
+            task_display_ids.insert(task.id, (top_level_before + 1).to_string());
+        }
+    }
+    task_display_ids
+}
+
 fn reorder_task_tree(project: &mut ProjectData) {
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut roots = Vec::new();
@@ -1875,8 +1868,176 @@ fn reorder_task_tree(project: &mut ProjectData) {
     }
 }
 
-fn constraint_rejection_message(error: ScheduleError) -> String {
-    format!("Constraint rejected: {}.", error)
+#[derive(Clone, Copy, Debug)]
+enum ConflictCandidate {
+    StartDate(u32),
+    EndDate(u32),
+    Duration(u32),
+    Dependency { task: u32, dependency: u32 },
+    Parent { task: u32 },
+}
+
+fn constraint_rejection_message(project: &ProjectData, error: ScheduleError) -> String {
+    format!("Constraint rejected: {}.", schedule_error_detail(project, error))
+}
+
+fn schedule_error_detail(project: &ProjectData, error: ScheduleError) -> String {
+    if error == ScheduleError::Unsatisfiable {
+        if let Some(explanation) = explain_unsatisfiable(project) {
+            return format!("{} ({})", error, explanation);
+        }
+    }
+    error.to_string()
+}
+
+fn explain_unsatisfiable(project: &ProjectData) -> Option<String> {
+    let display_ids = task_display_ids_for_project(project);
+    let mut candidates = Vec::new();
+    for task in &project.tasks {
+        if task.start_date_constraint.is_some() {
+            candidates.push(ConflictCandidate::StartDate(task.id));
+        }
+        if task.end_date_constraint.is_some() {
+            candidates.push(ConflictCandidate::EndDate(task.id));
+        }
+        if task.duration_constraint.is_some() {
+            candidates.push(ConflictCandidate::Duration(task.id));
+        }
+        for &dependency in &task.depend_on_constraints {
+            candidates.push(ConflictCandidate::Dependency { task: task.id, dependency });
+        }
+        if task.child_of_constraint.is_some() {
+            candidates.push(ConflictCandidate::Parent { task: task.id });
+        }
+    }
+
+    let conflicts: Vec<String> = candidates.into_iter()
+        .filter(|change| removing_constraint_is_feasible(project, *change))
+        .map(|change| describe_conflict(project, &display_ids, change))
+        .collect();
+    if conflicts.is_empty() {
+        return None;
+    }
+    let label = if conflicts.len() == 1 { "conflicting constraint" } else { "conflicting constraints" };
+    Some(format!("{}: {}", label, join_conflict_descriptions(&conflicts)))
+}
+
+fn removing_constraint_is_feasible(project: &ProjectData, change: ConflictCandidate) -> bool {
+    let mut candidate = project.clone();
+    match change {
+        ConflictCandidate::StartDate(id) => {
+            let Some(task) = candidate.tasks.iter_mut().find(|t| t.id == id) else { return false; };
+            task.start_date_constraint = None;
+        }
+        ConflictCandidate::EndDate(id) => {
+            let Some(task) = candidate.tasks.iter_mut().find(|t| t.id == id) else { return false; };
+            task.end_date_constraint = None;
+        }
+        ConflictCandidate::Duration(id) => {
+            let Some(task) = candidate.tasks.iter_mut().find(|t| t.id == id) else { return false; };
+            task.duration_constraint = None;
+        }
+        ConflictCandidate::Dependency { task, dependency } => {
+            let Some(task) = candidate.tasks.iter_mut().find(|t| t.id == task) else { return false; };
+            task.depend_on_constraints.remove(&dependency);
+        }
+        ConflictCandidate::Parent { task } => {
+            let Some(task) = candidate.tasks.iter_mut().find(|t| t.id == task) else { return false; };
+            task.child_of_constraint = None;
+        }
+    }
+    solve_project(&candidate).is_ok()
+}
+
+fn describe_conflict(project: &ProjectData, display_ids: &HashMap<u32, String>, change: ConflictCandidate) -> String {
+    match change {
+        ConflictCandidate::StartDate(id) => {
+            let date = project.tasks.iter().find(|t| t.id == id)
+                .and_then(|t| t.start_date_constraint)
+                .unwrap_or(project.project_start_date);
+            let mut description = format!(
+                "start date constraint ({}) on {}",
+                date.format("%Y-%m-%d"),
+                task_reference(project, display_ids, id),
+            );
+            if date < project.project_start_date {
+                description.push_str(&format!(
+                    ", before the project start date {}",
+                    project.project_start_date.format("%Y-%m-%d"),
+                ));
+            }
+            description
+        }
+        ConflictCandidate::EndDate(id) => {
+            let date = project.tasks.iter().find(|t| t.id == id)
+                .and_then(|t| t.end_date_constraint)
+                .unwrap_or(project.project_start_date);
+            let mut description = format!(
+                "end date constraint ({}) on {}",
+                date.format("%Y-%m-%d"),
+                task_reference(project, display_ids, id),
+            );
+            if date < project.project_start_date {
+                description.push_str(&format!(
+                    ", before the project start date {}",
+                    project.project_start_date.format("%Y-%m-%d"),
+                ));
+            }
+            description
+        }
+        ConflictCandidate::Duration(id) => {
+            let days = project.tasks.iter().find(|t| t.id == id)
+                .and_then(|t| t.duration_constraint)
+                .map(|d| d.num_days())
+                .unwrap_or(0);
+            format!(
+                "duration constraint ({}) on {}",
+                duration_days_label(days),
+                task_reference(project, display_ids, id),
+            )
+        }
+        ConflictCandidate::Dependency { task, dependency } => format!(
+            "dependency of {} on {}",
+            task_reference(project, display_ids, task),
+            task_reference(project, display_ids, dependency),
+        ),
+        ConflictCandidate::Parent { task } => {
+            let parent = project.tasks.iter().find(|t| t.id == task)
+                .and_then(|t| t.child_of_constraint)
+                .unwrap_or(task);
+            format!(
+                "parent link of {} to {}",
+                task_reference(project, display_ids, task),
+                task_reference(project, display_ids, parent),
+            )
+        }
+    }
+}
+
+fn duration_days_label(days: i64) -> String {
+    if days == 1 { "1 day".to_string() } else { format!("{} days", days) }
+}
+
+fn task_reference(project: &ProjectData, display_ids: &HashMap<u32, String>, id: u32) -> String {
+    let display = display_ids.get(&id).map(String::as_str).unwrap_or("?");
+    if let Some(task) = project.tasks.iter().find(|t| t.id == id) {
+        format!("task {} '{}'", display, task.name)
+    } else {
+        format!("task {}", display)
+    }
+}
+
+fn join_conflict_descriptions(descriptions: &[String]) -> String {
+    match descriptions.len() {
+        0 => String::new(),
+        1 => descriptions[0].clone(),
+        2 => format!("{} and {}", descriptions[0], descriptions[1]),
+        _ => format!(
+            "{}, and {}",
+            descriptions[..descriptions.len() - 1].join(", "),
+            descriptions[descriptions.len() - 1],
+        ),
+    }
 }
 
 fn to_scheduling_task(task: &Task) -> scheduling::Task {
@@ -1904,24 +2065,10 @@ fn assign_schedule(project: &mut ProjectData, schedule: &scheduling::Schedule) {
     }
 }
 
-fn clear_dates(project: &mut ProjectData) {
-    for task in &mut project.tasks {
-        task.start_date = None;
-        task.end_date = None;
-    }
-}
-
 fn compute_dates_for_project(project: &mut ProjectData) -> Result<(), ScheduleError> {
-    match solve_project(project) {
-        Ok(schedule) => {
-            assign_schedule(project, &schedule);
-            Ok(())
-        }
-        Err(error) => {
-            clear_dates(project);
-            Err(error)
-        }
-    }
+    let schedule = solve_project(project)?;
+    assign_schedule(project, &schedule);
+    Ok(())
 }
 
 fn migrate_project_constraints(project: &mut ProjectData) -> io::Result<()> {
@@ -1964,9 +2111,10 @@ fn migrate_project_constraints(project: &mut ProjectData) -> io::Result<()> {
         task.legacy_start_date = None;
     }
 
-    solve_project(project)
-        .map(|_| ())
-        .map_err(|error| invalid(&format!("Invalid project constraints: {error}")))
+    if let Err(error) = solve_project(project) {
+        return Err(invalid(&format!("Invalid project constraints: {}", schedule_error_detail(project, error))));
+    }
+    Ok(())
 }
 
 fn validate_loaded_data(data: &mut AllProjectsData) -> io::Result<()> {
@@ -1977,8 +2125,12 @@ fn validate_loaded_data(data: &mut AllProjectsData) -> io::Result<()> {
         migrate_project_constraints(project)?;
         reorder_task_tree(project);
         renumber_tasks(project);
-        compute_dates_for_project(project)
-            .map_err(|error| invalid(&format!("Invalid project constraints after normalization: {error}")))?;
+        if let Err(error) = compute_dates_for_project(project) {
+            return Err(invalid(&format!(
+                "Invalid project constraints after normalization: {}",
+                schedule_error_detail(project, error),
+            )));
+        }
     }
     Ok(())
 }
@@ -2238,8 +2390,9 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
         KeyCode::Char('h') | KeyCode::Left => select_previous_field(app),
         KeyCode::Char('l') | KeyCode::Right => select_next_field(app),
         KeyCode::Char('a') => {
-            app.add_new_sibling_task();
-            load_buffer_for_editing(app);
+            if app.add_new_sibling_task() {
+                load_buffer_for_editing(app);
+            }
         },
         KeyCode::Char('>') => app.indent_task(),
         KeyCode::Char('<') => app.unindent_task(),
@@ -2270,24 +2423,14 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
             }
         },
         KeyCode::Char('s') => {
-            if let Some(selected_index) = app.table_state.selected() {
-                let parent_task = &app.get_current_project().tasks[selected_index];
-                let parent_id = parent_task.id;
-                let parent_start_date = parent_task.start_date;
-                let mut new_task = Task::new_blank(0, "New Sub-task", "Unassigned");
-                new_task.child_of_constraint = Some(parent_id);
-                new_task.start_date_constraint = parent_start_date;
-                let new_task_index = app.add_task(new_task);
-                app.table_state.select(Some(new_task_index));
-                app.focus_area = FocusArea::Tasks;
-                app.selected_task_field = TaskField::Name;
-                app.input_mode = InputMode::Editing;
+            if app.add_new_subtask() {
                 load_buffer_for_editing(app);
             }
         },
         KeyCode::Char('A') => {
-            app.add_new_top_level_task();
-            load_buffer_for_editing(app);
+            if app.add_new_top_level_task() {
+                load_buffer_for_editing(app);
+            }
         }
         KeyCode::Char('D') => app.delete_selected_task(),
         KeyCode::Delete => clear_selected_task_constraint(app),
@@ -3098,17 +3241,18 @@ fn apply_project_date_input(app: &mut App, field: ProjectField, input: &str) -> 
                     match compute_dates_for_project(project) {
                         Ok(()) => Ok(FieldSaveResult::Changed),
                         Err(error) => {
+                            let message = constraint_rejection_message(project, error);
                             project.project_start_date = old_start;
                             let _ = compute_dates_for_project(project);
-                            Err(error)
+                            Err(message)
                         }
                     }
                 }
             };
             match result {
                 Ok(result) => result,
-                Err(error) => {
-                    app.show_error(constraint_rejection_message(error));
+                Err(message) => {
+                    app.show_error(message);
                     FieldSaveResult::Invalid
                 }
             }
@@ -3188,9 +3332,10 @@ fn commit_task_constraint_edit(app: &mut App, old_tasks: Vec<Task>) -> bool {
     match result {
         Ok(()) => true,
         Err(error) => {
+            let message = constraint_rejection_message(app.get_current_project(), error);
             app.get_current_project_mut().tasks = old_tasks;
             let _ = compute_dates_for_project(app.get_current_project_mut());
-            app.show_error(constraint_rejection_message(error));
+            app.show_error(message);
             false
         }
     }

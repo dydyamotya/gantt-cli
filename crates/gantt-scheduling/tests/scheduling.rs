@@ -271,6 +271,21 @@ fn parent_end_pin_conflicting_with_child_pin_is_rejected() {
 }
 
 #[test]
+fn pinned_child_start_stretches_to_pinned_parent_duration() {
+    let tasks = [
+        child_of(start_at(task(1), 10), 2),
+        duration(task(2), 14),
+    ];
+    let schedule = solve(&tasks, day(0)).unwrap();
+    let p = schedule.get(tid(2)).unwrap();
+    let c = schedule.get(tid(1)).unwrap();
+    assert_eq!(p.start_date, day(10));
+    assert_eq!(p.end_date, day(23));
+    assert_eq!(c.start_date, day(10));
+    assert_eq!(c.end_date, day(23));
+}
+
+#[test]
 fn single_child_inherits_parent_duration_pin() {
     let tasks = [child_of(task(1), 2), duration(task(2), 5)];
     let schedule = solve(&tasks, day(0)).unwrap();

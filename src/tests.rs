@@ -196,6 +196,132 @@ fn undoing_added_task_clears_stale_selection() {
 }
 
 #[test]
+fn newly_created_tasks_default_to_derived_one_day_duration() {
+    let mut app = app(vec![]);
+    key(&mut app, KeyCode::Char('A'));
+    assert!(app.error_modal.is_none());
+    let task = &app.get_current_project().tasks[0];
+    assert_eq!(task.duration_constraint, None);
+    assert_eq!(task.start_date_constraint, None);
+    assert_eq!(task.start_date, Some(date()));
+    assert_eq!(task.end_date, Some(date()));
+    assert_eq!(task.duration(), 1);
+    assert_eq!(app.history.len(), 1);
+    assert!(app.is_dirty);
+}
+
+#[test]
+fn adding_subtask_under_pinned_duration_parent_stretches_derived_span() {
+    let mut app = app(vec![task(1, None, &[], 14)]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    key(&mut app, KeyCode::Char('s'));
+
+    assert!(app.error_modal.is_none());
+    let tasks = &app.get_current_project().tasks;
+    assert_eq!(tasks.len(), 2);
+    let parent = &tasks[0];
+    let child = &tasks[1];
+    assert_eq!(parent.duration_constraint, Duration::try_days(14));
+    assert_eq!(parent.start_date_constraint, None);
+    assert_eq!(parent.start_date, Some(date()));
+    assert_eq!(parent.end_date, add_days(date(), 13));
+    assert_eq!(child.name, "New Sub-task");
+    assert_eq!(child.child_of_constraint, Some(parent.id));
+    assert_eq!(child.start_date_constraint, None);
+    assert_eq!(child.duration_constraint, None);
+    assert_eq!(child.start_date, Some(date()));
+    assert_eq!(child.end_date, add_days(date(), 13));
+    assert_eq!(child.duration(), 14);
+    assert_eq!(app.history.len(), 1);
+    assert!(app.is_dirty);
+}
+
+#[test]
+fn adding_subtask_keeps_existing_parent_start_pin_without_pinning_child() {
+    let mut app = app(vec![task(1, None, &[], 14)]);
+    app.get_current_project_mut().tasks[0].start_date_constraint = Some(date());
+    app.recalculate_schedule();
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    key(&mut app, KeyCode::Char('s'));
+
+    assert!(app.error_modal.is_none());
+    let tasks = &app.get_current_project().tasks;
+    assert_eq!(tasks[0].start_date_constraint, Some(date()));
+    assert_eq!(tasks[1].start_date_constraint, None);
+    assert_eq!(tasks[1].start_date, Some(date()));
+    assert_eq!(tasks[1].end_date, add_days(date(), 13));
+}
+
+#[test]
+fn pinning_subtask_duration_against_pinned_parent_is_rejected_atomically() {
+    let mut app = app(vec![
+        task(1, None, &[], 14),
+        task(2, Some(1), &[], 14),
+    ]);
+    {
+        let tasks = &mut app.get_current_project_mut().tasks;
+        tasks[0].duration_constraint = Some(Duration::try_days(14).unwrap());
+        tasks[1].start_date_constraint = Some(date());
+    }
+    app.recalculate_schedule();
+    assert!(app.error_modal.is_none());
+
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(1));
+    app.selected_task_field = TaskField::Duration;
+    key(&mut app, KeyCode::Enter);
+    app.input_buffer = "1".into();
+    key(&mut app, KeyCode::Enter);
+
+    assert!(app.error_modal.is_some());
+    let message = error_message(&app);
+    assert!(message.contains("Constraint rejected"));
+    assert!(message.contains("duration constraint (14 days) on task 1 'Task1'"));
+    assert!(message.contains("duration constraint (1 day) on task 1a 'Task2'"));
+    let tasks = &app.get_current_project().tasks;
+    assert_eq!(tasks[1].duration_constraint, Some(Duration::try_days(14).unwrap()));
+    assert_eq!(tasks[1].start_date, Some(date()));
+    assert_eq!(tasks[1].end_date, add_days(date(), 13));
+    assert_eq!(app.history.len(), 0);
+    assert!(!app.is_dirty);
+}
+
+#[test]
+fn deleting_child_from_pinned_parent_is_rejected_atomically() {
+    let mut app = app(vec![
+        task(1, None, &[], 1),
+        task(2, Some(1), &[], 3),
+        task(3, Some(1), &[], 7),
+    ]);
+    {
+        let tasks = &mut app.get_current_project_mut().tasks;
+        tasks[0].duration_constraint = Some(Duration::try_days(10).unwrap());
+        tasks[1].start_date_constraint = Some(date());
+        tasks[2].start_date_constraint = add_days(date(), 3);
+    }
+    app.recalculate_schedule();
+    assert!(app.error_modal.is_none());
+    assert_eq!(app.get_current_project().tasks[0].duration(), 10);
+
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(2));
+    key(&mut app, KeyCode::Char('D'));
+
+    assert!(app.error_modal.is_some());
+    assert!(error_message(&app).contains("duration constraint (10 days) on task 1 'Task1'"));
+    let tasks = &app.get_current_project().tasks;
+    assert_eq!(tasks.len(), 3);
+    assert_eq!(tasks.iter().map(|t| t.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+    assert_eq!(tasks[0].duration_constraint, Some(Duration::try_days(10).unwrap()));
+    assert_eq!(tasks[2].start_date_constraint, add_days(date(), 3));
+    assert_eq!(app.table_state.selected(), Some(2));
+    assert_eq!(app.history.len(), 0);
+    assert!(!app.is_dirty);
+}
+
+#[test]
 fn switching_to_empty_project_allows_a_new_task() {
     let file = TestData::new();
     let mut data = app(vec![task(1, None, &[], 1)]).all_projects;
@@ -1872,7 +1998,10 @@ fn date_picker_validation_failures_stay_open_without_mutating() {
         assert_eq!(app.get_current_project().tasks[0].duration(), 3);
         assert_eq!(app.history.len(), 0);
         assert!(!app.is_dirty);
-        assert_eq!(error_message(&app), "Constraint rejected: constraints are unsatisfiable.");
+        assert_eq!(
+            error_message(&app),
+            "Constraint rejected: constraints are unsatisfiable (conflicting constraint: end date constraint (2026-10-14) on task 1 'Task1', before the project start date 2026-10-17)."
+        );
         key(&mut app, KeyCode::Esc);
         assert!(app.error_modal.is_none());
         assert!(app.date_picker.is_some());
