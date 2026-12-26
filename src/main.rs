@@ -1155,7 +1155,12 @@ impl App {
         }
         self.save_state_for_undo();
         self.all_projects.projects[self.current_project_index] = candidate;
+        self.refresh_next_task_id();
         true
+    }
+
+    fn refresh_next_task_id(&mut self) {
+        self.next_task_id = self.get_current_project().tasks.iter().map(|t| t.id).max().unwrap_or(0).saturating_add(1);
     }
 
     fn delete_selected_task(&mut self) {
@@ -1178,7 +1183,6 @@ impl App {
                     self.table_state.select(None);
                 }
                 self.focus_area = new_focus_area;
-                self.recalculate_schedule();
             }
         }
     }
@@ -1209,7 +1213,6 @@ impl App {
             renumber_tasks(&mut candidate);
             if !self.apply_project_candidate(candidate) { return; }
             self.table_state.select(Some(new_insert_index));
-            self.recalculate_schedule();
         }
     }
 
@@ -1239,12 +1242,11 @@ impl App {
             renumber_tasks(&mut candidate);
             if !self.apply_project_candidate(candidate) { return; }
             self.table_state.select(Some(new_insert_index));
-            self.recalculate_schedule();
         }
     }
 
     fn recalculate_schedule(&mut self) {
-        self.next_task_id = self.get_current_project().tasks.iter().map(|t| t.id).max().unwrap_or(0).saturating_add(1);
+        self.refresh_next_task_id();
         let error = compute_dates_for_project(self.get_current_project_mut()).err();
         if let Some(error) = error {
             let detail = schedule_error_detail(self.get_current_project(), error);
@@ -1753,7 +1755,6 @@ impl App {
             reorder_task_tree(&mut candidate);
             if !self.apply_project_candidate(candidate) { return; }
             self.table_state.select(self.get_current_project().tasks.iter().position(|t| t.id == task_id));
-            self.recalculate_schedule();
         }
     }
 
@@ -1775,7 +1776,6 @@ impl App {
             reorder_task_tree(&mut candidate);
             if !self.apply_project_candidate(candidate) { return; }
             self.table_state.select(self.get_current_project().tasks.iter().position(|t| t.id == task_id));
-            self.recalculate_schedule();
         }
     }
 
@@ -1787,7 +1787,6 @@ impl App {
         renumber_tasks(&mut candidate);
 
         if !self.apply_project_candidate(candidate) { return false; }
-        self.recalculate_schedule();
         self.table_state.select(Some(new_task_index));
         self.focus_area = FocusArea::Tasks;
         self.selected_task_field = TaskField::Name;
@@ -1817,7 +1816,6 @@ impl App {
         renumber_tasks(&mut candidate);
 
         if !self.apply_project_candidate(candidate) { return false; }
-        self.recalculate_schedule();
         self.table_state.select(Some(insert_index));
         self.focus_area = FocusArea::Tasks;
         self.selected_task_field = TaskField::Name;
@@ -1839,7 +1837,6 @@ impl App {
         renumber_tasks(&mut candidate);
 
         if !self.apply_project_candidate(candidate) { return false; }
-        self.recalculate_schedule();
         self.table_state.select(Some(new_task_index));
         self.focus_area = FocusArea::Tasks;
         self.selected_task_field = TaskField::Name;
@@ -3141,7 +3138,6 @@ fn handle_task_modal_editing(app: &mut App, key: KeyEvent) {
                     app.is_dirty = true;
                     app.input_mode = InputMode::Normal;
                     app.input_buffer.clear();
-                    app.recalculate_schedule();
                 }
                 FieldSaveResult::Unchanged => {
                     app.input_mode = InputMode::Normal;
@@ -3194,7 +3190,6 @@ fn handle_editing_mode(app: &mut App, key: KeyEvent) {
                     app.is_dirty = true;
                     app.input_mode = InputMode::Normal;
                     app.input_buffer.clear();
-                    app.recalculate_schedule();
                 }
                 FieldSaveResult::Unchanged => {
                     app.input_mode = InputMode::Normal;
@@ -3602,7 +3597,6 @@ fn apply_date_picker_input(app: &mut App, input: &str) -> FieldSaveResult {
             });
             app.redo_history.clear();
             app.is_dirty = true;
-            app.recalculate_schedule();
         }
         FieldSaveResult::Unchanged | FieldSaveResult::Invalid => {}
     }
@@ -3866,7 +3860,6 @@ fn clear_selected_task_constraint(app: &mut App) {
             });
             app.redo_history.clear();
             app.is_dirty = true;
-            app.recalculate_schedule();
         }
         FieldSaveResult::Unchanged | FieldSaveResult::Invalid => {}
     }
