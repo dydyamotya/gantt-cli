@@ -99,9 +99,29 @@ _Avoid_: Channel, topic name
 
 ### Timeline and Views
 
+**Workspace Window**:
+One of the two side-by-side regions of the workspace: the Tasks Window and the Timeline Window.
+_Avoid_: Pane, panel, split
+
+**Tasks Window**:
+The left Workspace Window, showing the active project's details and its Task table.
+_Avoid_: Task list, task panel, left pane
+
 **Timeline Window**:
-The visible span of dates in the Gantt view, positioned by a day offset and adjustable by scrolling.
+The right Workspace Window, showing the Gantt timeline for the active project.
+_Avoid_: Gantt pane, chart panel, calendar view
+
+**Timeline Span**:
+The visible range of dates in the Timeline Window, positioned by a day offset and adjustable by scrolling.
 _Avoid_: Viewport, range, calendar
+
+**Split View**:
+The normal workspace layout with both Workspace Windows visible side by side, using either an automatic fit to the Tasks Window content or a stored split ratio.
+_Avoid_: Side-by-side mode, normal mode
+
+**Maximized Window**:
+A Workspace Window temporarily expanded to fill the workspace above the Status Bar while the other Workspace Window is hidden; leaving maximized restores the previous Split View.
+_Avoid_: Fullscreen, zoomed window
 
 **Date Picker**:
 A modal grid for choosing a date for a date field. It opens over the current view, takes exclusive input while open, and returns to the field it was opened from on commit or cancel.

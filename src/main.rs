@@ -426,6 +426,7 @@ struct AppConfig {
     date_format: String,
     week_start: WeekStart,
     column_visibility: ColumnVisibility,
+    tasks_window_percent: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -445,6 +446,8 @@ struct AppConfigRaw {
     week_start: WeekStart,
     #[serde(default)]
     column_visibility: ColumnVisibility,
+    #[serde(default)]
+    tasks_window_percent: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -525,6 +528,12 @@ enum HighlightMode {
     Urgent,
 }
 
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum WorkspaceWindow {
+    Tasks,
+    Timeline,
+}
+
 struct App {
     all_projects: AllProjectsData,
     current_project_index: usize,
@@ -539,6 +548,10 @@ struct App {
     should_quit: bool,
     status_message: String,
     gantt_area_width: u16,
+    workspace_width: u16,
+    tasks_table_width: u16,
+    maximized_window: Option<WorkspaceWindow>,
+    split_resize_gesture: bool,
     history: Vec<HistoryState>,
     redo_history: Vec<HistoryState>,
     config: AppConfig,
@@ -618,7 +631,19 @@ impl AppConfig {
             date_format: default_date_format(),
             week_start: WeekStart::default(),
             column_visibility: ColumnVisibility::default(),
+            tasks_window_percent: None,
         }
+    }
+}
+
+fn validate_tasks_window_percent(value: Option<i64>) -> Result<Option<u16>, String> {
+    match value {
+        Some(percent) if (1..=99).contains(&percent) => Ok(Some(percent as u16)),
+        Some(percent) => Err(format!(
+            "`tasks_window_percent` must be an integer from 1 to 99 (got {})",
+            percent
+        )),
+        None => Ok(None),
     }
 }
 
@@ -651,6 +676,13 @@ fn load_or_create_config() -> Result<(PathBuf, AppConfig), String> {
                 error
             )
         })?;
+        let tasks_window_percent = validate_tasks_window_percent(raw.tasks_window_percent).map_err(|error| {
+            format!(
+                "Invalid config file {}: {}",
+                config_path.display(),
+                error
+            )
+        })?;
         let config = AppConfig {
             projects_file,
             ntfy_topic: raw.ntfy_topic,
@@ -660,6 +692,7 @@ fn load_or_create_config() -> Result<(PathBuf, AppConfig), String> {
             date_format: raw.date_format,
             week_start: raw.week_start,
             column_visibility: raw.column_visibility,
+            tasks_window_percent,
         };
         Ok((config_path, config))
     } else {
@@ -720,6 +753,22 @@ fn set_string_if_changed(table: &mut TomlTable, key: &str, value: &str) {
     set_item_value(table, key, Value::from(value));
 }
 
+fn set_optional_u16_if_changed(table: &mut TomlTable, key: &str, value: Option<u16>) {
+    match value {
+        Some(value) => {
+            if let Some(Item::Value(Value::Integer(existing))) = table.get(key) {
+                if *existing.value() == value as i64 {
+                    return;
+                }
+            }
+            set_item_value(table, key, Value::from(value as i64));
+        }
+        None => {
+            table.remove(key);
+        }
+    }
+}
+
 fn apply_config_to_document(doc: &mut DocumentMut, config: &AppConfig) {
     let root = doc.as_table_mut();
     set_string_if_changed(
@@ -732,6 +781,7 @@ fn apply_config_to_document(doc: &mut DocumentMut, config: &AppConfig) {
     set_string_if_changed(root, "theme", config.theme.as_str());
     set_string_if_changed(root, "date_format", &config.date_format);
     set_string_if_changed(root, "week_start", config.week_start.as_str());
+    set_optional_u16_if_changed(root, "tasks_window_percent", config.tasks_window_percent);
     match &config.ntfy_topic {
         Some(topic) => set_string_if_changed(root, "ntfy_topic", topic),
         None => {
@@ -811,6 +861,10 @@ impl App {
             should_quit: false,
             status_message: "Welcome! Press 'q' to quit.".to_string(),
             gantt_area_width: 0,
+            workspace_width: 0,
+            tasks_table_width: u16::MAX,
+            maximized_window: None,
+            split_resize_gesture: false,
             history: vec![],
             redo_history: vec![],
             config,
@@ -1224,7 +1278,117 @@ impl App {
                 self.todo_subtask_index = if len == 0 { None } else { Some(sub_index.min(len - 1)) };
             }
         }
-        if !task_field_visible(self, self.selected_task_field) { self.selected_task_field = TaskField::Name; }
+        self.normalize_selected_task_field();
+    }
+
+    fn normalize_selected_task_field(&mut self) {
+        if !task_field_enabled(self, self.selected_task_field) {
+            self.selected_task_field = TaskField::Name;
+            return;
+        }
+        if !task_field_fits_window(self, self.selected_task_field) {
+            let rightmost = TASK_FIELDS
+                .iter()
+                .copied()
+                .filter(|&field| !matches!(field, TaskField::Link | TaskField::Comment))
+                .filter(|&field| task_field_enabled(self, field) && task_field_fits_window(self, field))
+                .max_by_key(|&field| task_field_column_index(field));
+            self.selected_task_field = rightmost.unwrap_or(TaskField::Name);
+        }
+    }
+
+    fn refresh_tasks_table_width(&mut self) {
+        let new_width = match self.maximized_window {
+            Some(WorkspaceWindow::Tasks) => {
+                if self.workspace_width == 0 {
+                    return;
+                }
+                self.workspace_width.saturating_sub(2)
+            }
+            Some(WorkspaceWindow::Timeline) => u16::MAX,
+            None => {
+                if self.workspace_width == 0 {
+                    return;
+                }
+                let ideal_left_width: u16 = calculate_column_widths(self).iter().sum();
+                let (left_width, _) = split_window_widths(
+                    self.workspace_width,
+                    ideal_left_width,
+                    self.config.tasks_window_percent,
+                );
+                left_width.saturating_sub(2)
+            }
+        };
+        self.tasks_table_width = new_width;
+        self.normalize_selected_task_field();
+    }
+
+    fn resize_tasks_window(&mut self, delta: i32) {
+        if self.maximized_window.is_some() || self.workspace_width == 0 {
+            return;
+        }
+        let total_width = self.workspace_width;
+        let ideal_left_width: u16 = calculate_column_widths(self).iter().sum();
+        let (current_left, _) = split_window_widths(
+            total_width,
+            ideal_left_width,
+            self.config.tasks_window_percent,
+        );
+        let current_percent = ((current_left as u32 * 100 + (total_width as u32 / 2)) / total_width as u32) as i32;
+        let new_percent = (current_percent + delta).clamp(1, 99) as u16;
+        let (new_left, _) = split_window_widths(
+            total_width,
+            ideal_left_width,
+            Some(new_percent),
+        );
+        if new_left == current_left {
+            return;
+        }
+        if !self.split_resize_gesture {
+            self.save_state_for_undo();
+            self.split_resize_gesture = true;
+        }
+        self.config.tasks_window_percent = Some(new_percent);
+        self.is_dirty = true;
+        self.tasks_table_width = new_left.saturating_sub(2);
+        self.normalize_selected_task_field();
+        let tasks_percent = ((new_left as u32 * 100 + (total_width as u32 / 2)) / total_width as u32).min(100);
+        let timeline_percent = 100u32.saturating_sub(tasks_percent);
+        self.status_message = format!(
+            "Tasks Window {}% / Timeline Window {}%.",
+            tasks_percent, timeline_percent
+        );
+    }
+
+    fn toggle_maximize(&mut self, target: WorkspaceWindow) {
+        self.maximized_window = if self.maximized_window == Some(target) {
+            None
+        } else {
+            Some(target)
+        };
+        self.status_message = match self.maximized_window {
+            Some(WorkspaceWindow::Tasks) => "Tasks Window maximized. Press '{' to restore.".to_string(),
+            Some(WorkspaceWindow::Timeline) => "Timeline Window maximized. Press '}' to restore.".to_string(),
+            None => "Restored split view.".to_string(),
+        };
+        self.refresh_tasks_table_width();
+    }
+
+    fn reset_split(&mut self) {
+        let had_percent = self.config.tasks_window_percent.is_some();
+        let was_maximized = self.maximized_window.is_some();
+        if !had_percent && !was_maximized {
+            self.status_message = "Split is already auto-fit.".to_string();
+            return;
+        }
+        if had_percent {
+            self.save_state_for_undo();
+            self.is_dirty = true;
+        }
+        self.config.tasks_window_percent = None;
+        self.maximized_window = None;
+        self.refresh_tasks_table_width();
+        self.status_message = "Split reset to auto-fit.".to_string();
     }
 
     fn save_all_projects(&mut self) -> io::Result<()> { self.save_projects(false) }
@@ -1315,6 +1479,7 @@ impl App {
             self.all_projects = previous_state.all_projects;
             self.current_project_index = self.all_projects.active_project_index;
             self.recalculate_schedule();
+            self.refresh_tasks_table_width();
             self.status_message = "Undo successful.".to_string();
             self.is_dirty = true;
         } else {
@@ -1335,6 +1500,7 @@ impl App {
             self.all_projects = next_state.all_projects;
             self.current_project_index = self.all_projects.active_project_index;
             self.recalculate_schedule();
+            self.refresh_tasks_table_width();
             self.status_message = "Redo successful.".to_string();
             self.is_dirty = true;
         } else {
@@ -1387,9 +1553,7 @@ impl App {
         self.task_modal_open = false;
         self.focus_area = FocusArea::Tasks;
         self.selected_task_field = self.task_modal_field;
-        if !task_field_visible(self, self.selected_task_field) {
-            self.selected_task_field = TaskField::Name;
-        }
+        self.normalize_selected_task_field();
         self.input_mode = InputMode::Normal;
         self.input_buffer.clear();
         self.comment_scroll = 0;
@@ -2177,6 +2341,20 @@ fn dispatch_event(app: &mut App, ev: Event) {
     if let Event::Key(key) = ev {
         app.today = Local::now().date_naive();
         if key.kind == KeyEventKind::Press {
+            let keeps_resize_gesture = app.input_mode == InputMode::Normal
+                && !app.help_open
+                && app.error_modal.is_none()
+                && app.date_picker.is_none()
+                && !app.column_config_open
+                && !app.task_modal_open
+                && !app.todo_list_open
+                && app.maximized_window.is_none()
+                && !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT)
+                && matches!(key.code, KeyCode::Char('[') | KeyCode::Char(']'));
+            if !keeps_resize_gesture {
+                app.split_resize_gesture = false;
+            }
             if app.help_open {
                 handle_help_modal(app, key);
                 app.normalize_selection();
@@ -2370,7 +2548,51 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.maximized_window == Some(WorkspaceWindow::Timeline) {
+        let allowed = matches!(
+            key.code,
+            KeyCode::Char('q')
+                | KeyCode::Char('?')
+                | KeyCode::Char('T')
+                | KeyCode::Char('N')
+                | KeyCode::Char('P')
+                | KeyCode::Char('C')
+                | KeyCode::Char('X')
+                | KeyCode::Char('u')
+                | KeyCode::Char('H')
+                | KeyCode::Char('L')
+                | KeyCode::Char('t')
+                | KeyCode::Char('O')
+                | KeyCode::Char('Z')
+                | KeyCode::Char('[')
+                | KeyCode::Char(']')
+                | KeyCode::Char('{')
+                | KeyCode::Char('}')
+                | KeyCode::Char('=')
+        );
+        if !allowed {
+            return;
+        }
+    }
+    if app.maximized_window == Some(WorkspaceWindow::Tasks)
+        && matches!(
+            key.code,
+            KeyCode::Char('H')
+                | KeyCode::Char('L')
+                | KeyCode::Char('t')
+                | KeyCode::Char('O')
+                | KeyCode::Char('Z')
+        )
+    {
+        return;
+    }
+
     match key.code {
+        KeyCode::Char('[') => app.resize_tasks_window(-5),
+        KeyCode::Char(']') => app.resize_tasks_window(5),
+        KeyCode::Char('{') => app.toggle_maximize(WorkspaceWindow::Tasks),
+        KeyCode::Char('}') => app.toggle_maximize(WorkspaceWindow::Timeline),
+        KeyCode::Char('=') => app.reset_split(),
         KeyCode::Char('q') => {
             if app.is_dirty && !app.quit_pending {
                 app.quit_pending = true;
@@ -3104,7 +3326,47 @@ fn navigate_todo_down(app: &mut App) {
     }
 }
 
-fn task_field_visible(app: &App, field: TaskField) -> bool {
+const MIN_WINDOW_WIDTH: u16 = 12;
+
+fn split_window_widths(total_width: u16, ideal_left_width: u16, tasks_window_percent: Option<u16>) -> (u16, u16) {
+    if total_width == 0 {
+        return (0, 0);
+    }
+    let left_width = match tasks_window_percent {
+        Some(percent) => {
+            let percent = percent.clamp(1, 99) as u32;
+            let desired = ((total_width as u32 * percent + 50) / 100) as u16;
+            if total_width < MIN_WINDOW_WIDTH * 2 {
+                desired.min(total_width.saturating_sub(1)).max(1)
+            } else {
+                desired.clamp(MIN_WINDOW_WIDTH, total_width - MIN_WINDOW_WIDTH)
+            }
+        }
+        None => {
+            let min_right_width = (total_width as f32 * 0.3) as u16;
+            let mut left_width = ideal_left_width;
+            if total_width.saturating_sub(left_width) < min_right_width {
+                left_width = total_width.saturating_sub(min_right_width);
+            }
+            left_width.min(total_width)
+        }
+    };
+    (left_width, total_width.saturating_sub(left_width))
+}
+
+fn task_field_column_index(field: TaskField) -> usize {
+    match field {
+        TaskField::Name | TaskField::Link | TaskField::Comment => 1,
+        TaskField::AssignedTo => 2,
+        TaskField::StartDate => 3,
+        TaskField::EndDate => 4,
+        TaskField::Duration => 5,
+        TaskField::Progress => 6,
+        TaskField::Dependencies => 7,
+    }
+}
+
+fn task_field_enabled(app: &App, field: TaskField) -> bool {
     let vis = &app.config.column_visibility;
     match field {
         TaskField::Name => true,
@@ -3116,6 +3378,23 @@ fn task_field_visible(app: &App, field: TaskField) -> bool {
         TaskField::Dependencies => vis.dependencies,
         TaskField::Link | TaskField::Comment => false,
     }
+}
+
+fn task_field_fits_window(app: &App, field: TaskField) -> bool {
+    if app.tasks_table_width == u16::MAX {
+        return true;
+    }
+    let widths = calculate_column_widths(app);
+    let column = task_field_column_index(field);
+    let mut start: u32 = 0;
+    for width in widths.iter().take(column) {
+        start += *width as u32 + 1;
+    }
+    start < app.tasks_table_width as u32
+}
+
+fn task_field_visible(app: &App, field: TaskField) -> bool {
+    task_field_enabled(app, field) && task_field_fits_window(app, field)
 }
 
 fn select_next_field(app: &mut App) {
@@ -3734,30 +4013,44 @@ fn ui(frame: &mut Frame, app: &mut App) {
     let footer_area = main_layout[1];
 
 
-    let total_width = content_area.width;
-    let min_right_width = (total_width as f32 * 0.3) as u16;
-
+    app.workspace_width = content_area.width;
     let column_widths = calculate_column_widths(app);
     let ideal_left_width: u16 = column_widths.iter().sum();
 
-    let mut left_width = ideal_left_width;
-    if total_width.saturating_sub(left_width) < min_right_width {
-        left_width = total_width.saturating_sub(min_right_width);
+    let (tasks_pane_area, timeline_pane_area) = match app.maximized_window {
+        Some(WorkspaceWindow::Tasks) => (Some(content_area), None),
+        Some(WorkspaceWindow::Timeline) => (None, Some(content_area)),
+        None => {
+            let (left_width, _) = split_window_widths(
+                content_area.width,
+                ideal_left_width,
+                app.config.tasks_window_percent,
+            );
+            let chunks = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Length(left_width), Constraint::Min(0)])
+                .split(content_area);
+            (Some(chunks[0]), Some(chunks[1]))
+        }
+    };
+    app.tasks_table_width = match tasks_pane_area {
+        Some(area) => area.width.saturating_sub(2),
+        None => u16::MAX,
+    };
+    app.normalize_selected_task_field();
+
+    let table_area = tasks_pane_area.unwrap_or_default();
+    if let Some(area) = tasks_pane_area {
+        render_task_table(frame, area, app, &column_widths);
     }
-
-    let main_chunks = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(left_width), Constraint::Min(0)])
-        .split(content_area);
-
-    let table_area = main_chunks[0];
-    render_task_table(frame, table_area, app, &column_widths);
-    render_gantt_chart(frame, main_chunks[1], app);
+    if let Some(area) = timeline_pane_area {
+        render_gantt_chart(frame, area, app);
+    }
 
     render_footer(frame, footer_area, app);
 
     if let InputMode::Editing = app.input_mode {
-        if !app.todo_list_open && !app.task_modal_open && app.date_picker.is_none() && app.error_modal.is_none() {
+        if tasks_pane_area.is_some() && !app.todo_list_open && !app.task_modal_open && app.date_picker.is_none() && app.error_modal.is_none() {
         match app.focus_area {
             FocusArea::Project(field) => {
                 let y_offset = match field {
@@ -3769,10 +4062,11 @@ fn ui(frame: &mut Frame, app: &mut App) {
                     ProjectField::StartDate => "Start Date: ".len(),
                     ProjectField::EndDate => "Start Date: YYYY/MM/DD | End Date: ".len(),
                 };
-                frame.set_cursor_position(
-                    (table_area.x + 1 + (x_offset + app.input_buffer.len()) as u16,
-                    table_area.y + y_offset),
-                );
+                let cursor_x = table_area.x + 1 + (x_offset + app.input_buffer.len()) as u16;
+                let cursor_y = table_area.y + y_offset;
+                if cursor_x < table_area.x + table_area.width && cursor_y < table_area.y + table_area.height {
+                    frame.set_cursor_position((cursor_x, cursor_y));
+                }
             }
             FocusArea::Tasks => {
                 if let Some(selected_row_index) = app.table_state.selected() {
@@ -3827,7 +4121,9 @@ fn ui(frame: &mut Frame, app: &mut App) {
                         + UnicodeWidthStr::width(app.input_buffer.as_str()) as u16;
 
                     let cursor_y = tasks_area.y + (selected_row_index - app.table_state.offset()) as u16;
-                    frame.set_cursor_position((cursor_x, cursor_y));
+                    if cursor_x < tasks_area.x + tasks_area.width && cursor_y < tasks_area.y + tasks_area.height {
+                        frame.set_cursor_position((cursor_x, cursor_y));
+                    }
                 }
             }
         }
@@ -4781,6 +5077,11 @@ fn help_content(palette: Palette) -> Vec<Line<'static>> {
         Line::from("  Space / Enter    Toggle selected column"),
         Line::from("  ?                Open Help"),
         Line::from("  Esc / \\          Close popup"),
+        Line::from(""),
+        Line::from(Span::styled("WINDOW LAYOUT", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
+        Line::from("  [ / ]            Shrink / grow Tasks Window (5%)"),
+        Line::from("  { / }            Maximize/restore Tasks / Timeline Window"),
+        Line::from("  =                Reset split to auto-fit"),
         Line::from(""),
         Line::from(Span::styled("TIMELINE", Style::default().fg(palette.warm_accent).add_modifier(Modifier::BOLD))),
         Line::from("  H/L              Move timeline left/right"),

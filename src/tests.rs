@@ -2635,3 +2635,279 @@ fn delete_key_removes_pin_markers_from_task_table() {
     let rendered = render(&mut app);
     assert!(!rendered.contains("10/20/2026*"));
 }
+
+#[test]
+fn split_widths_clamp_ratio_minimums_and_preserve_auto_fit() {
+    assert_eq!(split_window_widths(100, 70, None), (70, 30));
+    assert_eq!(split_window_widths(100, 90, None), (70, 30));
+    assert_eq!(split_window_widths(100, 40, Some(50)), (50, 50));
+    assert_eq!(split_window_widths(100, 40, Some(1)), (12, 88));
+    assert_eq!(split_window_widths(100, 40, Some(99)), (88, 12));
+    assert_eq!(split_window_widths(20, 40, Some(50)), (10, 10));
+    assert_eq!(split_window_widths(20, 40, Some(95)), (19, 1));
+    assert_eq!(split_window_widths(20, 40, Some(1)), (1, 19));
+    assert_eq!(split_window_widths(0, 40, Some(50)), (0, 0));
+}
+
+#[test]
+fn tasks_window_percent_config_validates_and_round_trips_preserving_comments() {
+    assert_eq!(validate_tasks_window_percent(None), Ok(None));
+    assert_eq!(validate_tasks_window_percent(Some(1)), Ok(Some(1)));
+    assert_eq!(validate_tasks_window_percent(Some(99)), Ok(Some(99)));
+    for bad in [0, 100, -1, 1000] {
+        assert!(validate_tasks_window_percent(Some(bad)).is_err(), "{bad}");
+    }
+    let raw: AppConfigRaw = toml_edit::de::from_str(
+        "projects_file = \"/tmp/projects.json\"\ntasks_window_percent = 45\n",
+    ).unwrap();
+    assert_eq!(validate_tasks_window_percent(raw.tasks_window_percent), Ok(Some(45)));
+    assert!(toml_edit::de::from_str::<AppConfigRaw>(
+        "projects_file = \"/tmp/projects.json\"\ntasks_window_percent = \"wide\"\n",
+    ).is_err());
+
+    let file = TestData::new();
+    fs::write(
+        file.config_path(),
+        "# keep split comment\nprojects_file = \"/tmp/projects.json\"\ntasks_window_percent = 45\n",
+    ).unwrap();
+    let mut config = AppConfig::default_with_projects(PathBuf::from("/tmp/projects.json"));
+    config.tasks_window_percent = Some(60);
+    save_config_preserving_edits(&file.config_path(), &config).unwrap();
+    let saved = fs::read_to_string(file.config_path()).unwrap();
+    assert!(saved.contains("# keep split comment"));
+    assert!(saved.contains("tasks_window_percent = 60"));
+
+    config.tasks_window_percent = None;
+    save_config_preserving_edits(&file.config_path(), &config).unwrap();
+    let saved = fs::read_to_string(file.config_path()).unwrap();
+    assert!(saved.contains("# keep split comment"));
+    assert!(!saved.contains("tasks_window_percent"));
+}
+
+#[test]
+fn resize_keys_step_percent_update_status_and_coalesce_undo() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    assert_eq!(app.workspace_width, 160);
+    assert_eq!(app.config.tasks_window_percent, None);
+
+    let ideal_left: u16 = calculate_column_widths(&app).iter().sum();
+    let (auto_left, _) = split_window_widths(160, ideal_left, None);
+    let auto_percent = ((auto_left as u32 * 100 + 80) / 160) as u16;
+    let expected = (auto_percent as i32 + 5).clamp(1, 99) as u16;
+
+    key(&mut app, KeyCode::Char(']'));
+    assert_eq!(app.config.tasks_window_percent, Some(expected));
+    assert_eq!(app.history.len(), 1);
+    assert!(app.is_dirty);
+    assert!(app.status_message.contains("Tasks Window"));
+    assert!(app.status_message.contains("Timeline Window"));
+
+    key(&mut app, KeyCode::Char(']'));
+    let second = app.config.tasks_window_percent.unwrap();
+    assert!(second > expected);
+    assert_eq!(app.history.len(), 1);
+
+    key(&mut app, KeyCode::Char('?'));
+    assert!(app.help_open);
+    key(&mut app, KeyCode::Char('?'));
+    assert!(!app.help_open);
+    key(&mut app, KeyCode::Char('['));
+    assert_eq!(app.history.len(), 2);
+
+    key(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.config.tasks_window_percent, Some(second));
+    key(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.config.tasks_window_percent, None);
+}
+
+#[test]
+fn resize_at_minimum_is_noop_without_history_or_dirty() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.config.tasks_window_percent = Some(1);
+    app.is_dirty = false;
+    app.history.clear();
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+
+    key(&mut app, KeyCode::Char('['));
+    assert_eq!(app.config.tasks_window_percent, Some(1));
+    assert!(app.history.is_empty());
+    assert!(!app.is_dirty);
+}
+
+#[test]
+fn maximize_toggles_switch_restore_and_are_not_undoable() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.is_dirty = false;
+    app.history.clear();
+
+    key(&mut app, KeyCode::Char('{'));
+    assert_eq!(app.maximized_window, Some(WorkspaceWindow::Tasks));
+    assert!(app.status_message.contains("Tasks Window maximized"));
+    assert!(app.history.is_empty());
+    assert!(!app.is_dirty);
+
+    key(&mut app, KeyCode::Char(']'));
+    assert_eq!(app.config.tasks_window_percent, None);
+    assert_eq!(app.maximized_window, Some(WorkspaceWindow::Tasks));
+    assert!(app.history.is_empty());
+
+    key(&mut app, KeyCode::Char('}'));
+    assert_eq!(app.maximized_window, Some(WorkspaceWindow::Timeline));
+    assert!(app.status_message.contains("Timeline Window maximized"));
+
+    key(&mut app, KeyCode::Char('}'));
+    assert_eq!(app.maximized_window, None);
+    assert_eq!(app.status_message, "Restored split view.");
+
+    key(&mut app, KeyCode::Char('{'));
+    key(&mut app, KeyCode::Char('{'));
+    assert_eq!(app.maximized_window, None);
+}
+
+#[test]
+fn maximized_windows_render_full_workspace_and_keep_status_bar() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 24)).unwrap();
+    let render = |app: &mut App, terminal: &mut Terminal<ratatui::backend::TestBackend>| {
+        terminal.draw(|frame| ui(frame, app)).unwrap();
+        terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect::<String>()
+    };
+
+    let split = render(&mut app, &mut terminal);
+    assert!(split.contains("Project Details & Tasks"));
+    assert!(split.contains("Gantt Chart Timeline"));
+
+    key(&mut app, KeyCode::Char('{'));
+    let tasks_max = render(&mut app, &mut terminal);
+    assert!(tasks_max.contains("Project Details & Tasks"));
+    assert!(!tasks_max.contains("Gantt Chart Timeline"));
+
+    key(&mut app, KeyCode::Char('}'));
+    let timeline_max = render(&mut app, &mut terminal);
+    assert!(!timeline_max.contains("Project Details & Tasks"));
+    assert!(timeline_max.contains("Gantt Chart Timeline"));
+
+    key(&mut app, KeyCode::Char('='));
+    let reset = render(&mut app, &mut terminal);
+    assert!(reset.contains("Project Details & Tasks"));
+    assert!(reset.contains("Gantt Chart Timeline"));
+    assert!(reset.contains("(?) Help"));
+}
+
+#[test]
+fn maximized_window_suppresses_hidden_window_shortcuts() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Name;
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+
+    key(&mut app, KeyCode::Char('}'));
+    assert_eq!(app.maximized_window, Some(WorkspaceWindow::Timeline));
+    let task_count = app.get_current_project().tasks.len();
+    for code in [
+        KeyCode::Char('a'), KeyCode::Char('A'), KeyCode::Char('s'), KeyCode::Enter,
+        KeyCode::Char('o'), KeyCode::Char('\\'), KeyCode::Char('l'), KeyCode::Tab,
+        KeyCode::Char('g'), KeyCode::Char('G'),
+    ] {
+        key(&mut app, code);
+        assert_eq!(app.input_mode, InputMode::Normal, "{code:?}");
+        assert_eq!(app.focus_area, FocusArea::Tasks, "{code:?}");
+        assert_eq!(app.selected_task_field, TaskField::Name, "{code:?}");
+        assert_eq!(app.get_current_project().tasks.len(), task_count, "{code:?}");
+        assert!(!app.task_modal_open, "{code:?}");
+        assert!(!app.column_config_open, "{code:?}");
+    }
+    key(&mut app, KeyCode::Char('T'));
+    assert!(app.todo_list_open);
+    key(&mut app, KeyCode::Char('T'));
+    assert!(!app.todo_list_open);
+    let day = app.get_current_project().day_offset;
+    key(&mut app, KeyCode::Char('L'));
+    assert_eq!(app.get_current_project().day_offset, day + 1);
+
+    key(&mut app, KeyCode::Char('{'));
+    assert_eq!(app.maximized_window, Some(WorkspaceWindow::Tasks));
+    let day = app.get_current_project().day_offset;
+    for code in [KeyCode::Char('H'), KeyCode::Char('L'), KeyCode::Char('t'), KeyCode::Char('O'), KeyCode::Char('Z')] {
+        key(&mut app, code);
+        assert_eq!(app.get_current_project().day_offset, day, "{code:?}");
+        assert_eq!(app.maximized_window, Some(WorkspaceWindow::Tasks), "{code:?}");
+    }
+    key(&mut app, KeyCode::Char('l'));
+    assert_eq!(app.selected_task_field, TaskField::AssignedTo);
+}
+
+#[test]
+fn reset_split_unmaximizes_clears_ratio_and_is_undoable() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    key(&mut app, KeyCode::Char(']'));
+    let ratio = app.config.tasks_window_percent.unwrap();
+    assert_eq!(app.history.len(), 1);
+
+    key(&mut app, KeyCode::Char('{'));
+    assert_eq!(app.maximized_window, Some(WorkspaceWindow::Tasks));
+    key(&mut app, KeyCode::Char('='));
+    assert_eq!(app.maximized_window, None);
+    assert_eq!(app.config.tasks_window_percent, None);
+    assert_eq!(app.status_message, "Split reset to auto-fit.");
+    assert_eq!(app.history.len(), 2);
+
+    key(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.config.tasks_window_percent, Some(ratio));
+    assert_eq!(app.maximized_window, None);
+
+    app.config.tasks_window_percent = None;
+    app.maximized_window = Some(WorkspaceWindow::Timeline);
+    app.history.clear();
+    app.is_dirty = false;
+    key(&mut app, KeyCode::Char('='));
+    assert_eq!(app.maximized_window, None);
+    assert!(app.history.is_empty());
+    assert!(!app.is_dirty);
+}
+
+#[test]
+fn narrow_tasks_window_skips_clipped_columns_and_moves_selection_rightmost() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.config.tasks_window_percent = Some(29);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::StartDate;
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    assert_eq!(app.tasks_table_width, 27);
+    assert_eq!(app.selected_task_field, TaskField::AssignedTo);
+
+    key(&mut app, KeyCode::Char('l'));
+    assert_eq!(app.selected_task_field, TaskField::Name);
+    key(&mut app, KeyCode::Char('l'));
+    assert_eq!(app.selected_task_field, TaskField::AssignedTo);
+    key(&mut app, KeyCode::Char('l'));
+    assert_eq!(app.selected_task_field, TaskField::Name);
+}
+
+#[test]
+fn cursor_is_hidden_when_editing_overflows_narrow_tasks_window() {
+    let mut app = app(vec![task(1, None, &[], 3)]);
+    app.config.tasks_window_percent = Some(29);
+    app.focus_area = FocusArea::Tasks;
+    app.table_state.select(Some(0));
+    app.selected_task_field = TaskField::Name;
+    app.input_mode = InputMode::Editing;
+    app.input_buffer = "Task1".into();
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    let visible_cursor = terminal.get_cursor_position().unwrap();
+    assert!(visible_cursor.x < 29);
+
+    app.input_buffer = "A".repeat(40);
+    terminal.draw(|frame| ui(frame, &mut app)).unwrap();
+    assert_eq!(terminal.get_cursor_position().unwrap(), visible_cursor);
+}

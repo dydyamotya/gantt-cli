@@ -28,6 +28,31 @@ Modal sits outside this cycle and is opened with `T`.
 Moving up past the first task returns focus to the project fields; moving up from the
 project name field does nothing further (it's the top).
 
+### Workspace Window Layout
+
+The workspace has two Workspace Windows side by side: the **Tasks Window** (left:
+project details and task table) and the **Timeline Window** (right: Gantt chart).
+By default the Tasks Window auto-fits its table columns and the Timeline Window takes
+the rest. Once resized, the split ratio is stored as `tasks_window_percent` in
+`config.toml`; each window has a minimum of 12 columns. When the Tasks Window is too
+narrow for its table, overflowing columns are clipped and field navigation skips
+columns whose left edge is off-pane.
+
+| Key | Interaction |
+|---|---|
+| `[` | Shrink the Tasks Window by 5 percentage points |
+| `]` | Grow the Tasks Window by 5 percentage points |
+| `{` | Maximize/restore the Tasks Window (fills the workspace above the Status Bar, hiding Timeline) |
+| `}` | Maximize/restore the Timeline Window (fills the workspace above the Status Bar, hiding Tasks) |
+| `=` | Reset to the split view at auto-fit (also un-maximizes) |
+
+While a window is maximized, shortcuts belonging to the hidden window are ignored;
+workspace/global shortcuts (Help, save, undo/redo, quit, Todo modal, project
+management/switching) stay active, as do timeline shortcuts (`H/L`, `t`, `O`, `Z`) when
+Timeline is visible. Resize keys are ignored while maximized. Consecutive resize steps
+coalesce into one undo entry; reset is separately undoable, while maximize is transient
+and not saved.
+
 ## 2. Editing Input
 
 Text fields edit directly while editing; pressing `Enter` on a date field opens the
