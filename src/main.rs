@@ -2422,8 +2422,8 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
                 }
             }
         },
-        KeyCode::Char(c) if c.is_ascii_digit() && key.modifiers == KeyModifiers::NONE => {
-            set_progress_from_digit(app, c);
+        KeyCode::Char(c) if (c == '`' || c.is_ascii_digit()) && key.modifiers == KeyModifiers::NONE => {
+            set_progress_from_shortcut(app, c);
         }
         KeyCode::Char('s') => {
             if app.add_new_subtask() {
@@ -3531,7 +3531,7 @@ fn apply_task_field_input(app: &mut App, index: usize, field: TaskField, input: 
     }
 }
 
-fn set_progress_from_digit(app: &mut App, digit: char) {
+fn set_progress_from_shortcut(app: &mut App, shortcut: char) {
     if app.focus_area != FocusArea::Tasks || app.selected_task_field != TaskField::Progress {
         return;
     }
@@ -3539,7 +3539,12 @@ fn set_progress_from_digit(app: &mut App, digit: char) {
     let Some(current_progress) = app.get_current_project().tasks.get(index).map(|task| task.progress) else {
         return;
     };
-    let progress = (digit as u8 - b'0') * 10;
+    let progress = match shortcut {
+        '`' => 0,
+        '0' => 100,
+        '1'..='9' => (shortcut as u8 - b'0') * 10,
+        _ => return,
+    };
     if current_progress == progress {
         return;
     }
@@ -4728,7 +4733,7 @@ fn help_content(palette: Palette) -> Vec<Line<'static>> {
         Line::from("  s                Add subtask"),
         Line::from("  D                Delete task"),
         Line::from("  Enter            Edit selected field"),
-        Line::from("  0-9              Set progress (0-90%) when Progress cell focused"),
+        Line::from("  0-9, `           Set progress (`=0%, 1-9=10-90%, 0=100%) on Progress cell"),
         Line::from("  o                Open task modal (edit all task fields)"),
         Line::from("  > / <            Indent/unindent task"),
         Line::from("  K/J              Move task up/down"),
